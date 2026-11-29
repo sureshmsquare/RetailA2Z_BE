@@ -127,6 +127,7 @@ function formatItemForResponse(itemDoc, stockBalance = null, categoryDoc = null,
   obj.sellingPrice = toRupees(obj.sellingPricePaise);
   obj.mrp = toRupees(obj.mrpPaise);
   obj.codeSource = obj.codeSource || 'manual';
+  obj.reorderPoint = obj.reorderPoint ?? 0;
 
   // Format category as { id, name } (or null if unset) and keep categoryId as ID
   if (obj.categoryId && typeof obj.categoryId === 'object' && obj.categoryId._id) {
@@ -238,6 +239,7 @@ export const itemService = {
       variant = '',
       sellingUnit = 'PCS',
       unitsPerPack = 1,
+      reorderPoint = 0,
       mrp = null,
       mrpSource = {},
       sellingPrice = null,
@@ -285,6 +287,7 @@ export const itemService = {
         variant: variant.trim(),
         sellingUnit: sellingUnit.trim() || 'PCS',
         unitsPerPack: Number(unitsPerPack) || 1,
+        reorderPoint: Number(reorderPoint) >= 0 ? Number(reorderPoint) : 0,
         mrpPaise,
         mrpSource: {
           sourceName: mrpSource.sourceName || '',
@@ -451,6 +454,7 @@ export const itemService = {
       'variant',
       'sellingUnit',
       'unitsPerPack',
+      'reorderPoint',
       'tax',
     ];
 

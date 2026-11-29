@@ -52,6 +52,11 @@ const storeSchema = new mongoose.Schema(
       default: 'Asia/Kolkata',
       trim: true,
     },
+    lowStockAlert: {
+      type: Number,
+      default: 5,
+      min: [0, 'Low stock alert threshold cannot be negative'],
+    },
     isActive: {
       type: Boolean,
       default: true,
