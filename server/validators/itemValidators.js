@@ -17,6 +17,10 @@ export const validateCreateItem = [
     .optional()
     .isInt({ min: 1 })
     .withMessage('Units per pack must be an integer of at least 1'),
+  body('reorderPoint')
+    .optional()
+    .isFloat({ min: 0 })
+    .withMessage('Reorder point must be a non-negative number'),
   body('mrp')
     .optional({ nullable: true })
     .isFloat({ min: 0 })
@@ -46,6 +50,10 @@ export const validateUpdateItem = [
     .optional()
     .isInt({ min: 1 })
     .withMessage('Units per pack must be at least 1'),
+  body('reorderPoint')
+    .optional()
+    .isFloat({ min: 0 })
+    .withMessage('Reorder point must be a non-negative number'),
   body('sellingPrice')
     .custom((val) => {
       if (val !== undefined) {

@@ -82,6 +82,11 @@ const itemSchema = new mongoose.Schema(
       default: 1,
       min: [1, 'Units per pack must be at least 1'],
     },
+    reorderPoint: {
+      type: Number,
+      default: 0,
+      min: [0, 'Reorder point cannot be negative'],
+    },
     mrpPaise: {
       type: Number,
       default: null,

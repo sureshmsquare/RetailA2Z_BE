@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import StockMovement from '../models/StockMovement.js';
 import Item from '../models/Item.js';
 import Purchase from '../models/Purchase.js';
+import User from '../models/User.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import auditService from './auditService.js';
@@ -160,17 +161,18 @@ export const stockService = {
     itemId,
     quantity,
     reason,
+    notes = '',
     reference,
     effectiveDate,
     allowNegative = false,
     session = null,
   }) {
-    if (!reason || !reason.trim()) {
+    if (!reason || !String(reason).trim()) {
       throw new AppError('Reason is mandatory for stock adjustment', 400);
     }
 
     const qty = Number(quantity);
-    if (isNaN(qty) || qty === 0) {
+    if (!Number.isFinite(qty) || qty === 0) {
       throw new AppError('Adjustment quantity must be a non-zero number', 400);
     }
 
@@ -182,7 +184,7 @@ export const stockService = {
 
     // Check balance if reducing stock
     const currentBalance = await this.getStockBalance(storeId, itemId, session);
-    const projectedBalance = currentBalance + qty;
+    const projectedBalance = Math.round((currentBalance + qty) * 1000) / 1000;
 
     if (projectedBalance < 0 && !allowNegative) {
       throw new AppError(
@@ -190,6 +192,17 @@ export const stockService = {
         400
       );
     }
+
+    const cleanReason = String(reason).trim();
+    const cleanNotes = notes ? String(notes).trim() : '';
+    const createdByValue =
+      actor && typeof actor === 'object' && (actor._id || actor.id)
+        ? {
+            id: actor._id || actor.id,
+            name: actor.name || 'Admin',
+            role: actor.role || 'admin',
+          }
+        : actor || 'admin';
 
     // Create append-only StockMovement
     const movement = new StockMovement({
@@ -201,8 +214,9 @@ export const stockService = {
       quantityBase: qty,
       effectiveDate: effectiveDate || new Date(),
       reference: reference || 'Stock Adjustment',
-      reason: reason.trim(),
-      createdBy: actor,
+      reason: cleanReason,
+      notes: cleanNotes,
+      createdBy: createdByValue,
     });
 
     await movement.save({ session: session || undefined });
@@ -215,8 +229,13 @@ export const stockService = {
       entity: 'Item',
       entityId: itemId,
       before: { balance: currentBalance },
-      after: { adjustment: qty, balance: projectedBalance, movementId: movement._id },
-      reason: reason.trim(),
+      after: {
+        adjustment: qty,
+        balance: projectedBalance,
+        movementId: movement._id,
+        notes: cleanNotes,
+      },
+      reason: cleanReason,
     });
 
     return {
@@ -227,11 +246,11 @@ export const stockService = {
 
   /**
    * Retrieves chronological stock movements for an item in a store.
-   * Includes sourceType, sourceId, and for purchase movements: purchaseNumber & supplier name.
+   * Includes sourceType, sourceId, resolved createdBy user name, and for purchase movements: purchaseNumber & supplier name.
    */
   async getStockMovements({ storeId, itemId, session = null }) {
     const rawMovements = await StockMovement.find(scopeToStore({ itemId }, storeId))
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, effectiveDate: -1 })
       .session(session || null)
       .lean();
 
@@ -251,8 +270,35 @@ export const stockService = {
       }
     }
 
+    // Batch-resolve user names when createdBy is stored as an ObjectId / string ID
+    const userIdsToResolve = [];
+    for (const m of rawMovements) {
+      const cb = m.createdBy;
+      if (cb && typeof cb === 'object' && cb.name) continue;
+      if (cb && mongoose.Types.ObjectId.isValid(String(cb))) {
+        userIdsToResolve.push(new mongoose.Types.ObjectId(String(cb)));
+      }
+    }
+
+    const userMap = new Map();
+    if (userIdsToResolve.length > 0) {
+      const users = await User.find({ _id: { $in: userIdsToResolve } })
+        .select('name role')
+        .lean()
+        .session(session || null);
+      for (const u of users) {
+        userMap.set(String(u._id), u);
+      }
+    }
+
     return rawMovements.map((m) => {
-      const doc = { ...m, id: String(m._id) };
+      const doc = {
+        ...m,
+        id: String(m._id),
+        date: m.effectiveDate || m.createdAt,
+        notes: m.notes || '',
+      };
+
       if (m.sourceType === 'Purchase' || m.sourceType === 'PurchaseCancel') {
         const p = m.sourceId ? purchaseMap.get(String(m.sourceId)) : null;
         doc.purchaseNumber = p ? p.purchaseNumber : null;
@@ -261,6 +307,22 @@ export const stockService = {
           ? { id: String(p.supplierId._id || p.supplierId.id), name: p.supplierId.name }
           : null;
       }
+
+      const cb = m.createdBy;
+      if (cb && typeof cb === 'object' && cb.name) {
+        doc.createdByName = cb.name;
+      } else if (cb && userMap.has(String(cb))) {
+        const resolved = userMap.get(String(cb));
+        doc.createdByName = resolved.name;
+        doc.createdBy = {
+          id: String(resolved._id),
+          name: resolved.name,
+          role: resolved.role,
+        };
+      } else {
+        doc.createdByName = cb ? String(cb) : 'System';
+      }
+
       return doc;
     });
   },
