@@ -106,16 +106,49 @@ export const purchaseController = {
   async postPurchase(req, res, next) {
     try {
       const idempotencyKey = req.headers['idempotency-key'] || req.headers['Idempotency-Key'];
+      const receivedLines = req.body?.lines || req.body?.receivedLines || null;
       const purchase = await purchaseService.postPurchase({
         storeId: req.storeId,
         purchaseId: req.params.id,
         idempotencyKey,
+        receivedLines,
+        requireIdempotency: true,
         actor: req.user?._id || req.user?.id || 'admin',
       });
 
       return res.status(200).json({
         success: true,
         message: 'Purchase posted successfully',
+        data: purchase,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * POST /api/purchases/:id/receive
+   * Receive full or partial goods for a purchase draft inside a MongoDB transaction.
+   */
+  async receivePurchase(req, res, next) {
+    try {
+      const idempotencyKey = req.headers['idempotency-key'] || req.headers['Idempotency-Key'] || null;
+      const receivedLines = req.body?.lines || req.body?.receivedLines || null;
+      const purchase = await purchaseService.postPurchase({
+        storeId: req.storeId,
+        purchaseId: req.params.id,
+        idempotencyKey,
+        receivedLines,
+        requireIdempotency: false,
+        actor: req.user?._id || req.user?.id || 'admin',
+      });
+
+      return res.status(200).json({
+        success: true,
+        message:
+          purchase.status === 'partially_received'
+            ? 'Purchase partially received successfully'
+            : 'Purchase received successfully',
         data: purchase,
       });
     } catch (error) {

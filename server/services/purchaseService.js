@@ -3,6 +3,7 @@ import Purchase, { computeInvoiceKey } from '../models/Purchase.js';
 import Supplier from '../models/Supplier.js';
 import Item from '../models/Item.js';
 import Store from '../models/Store.js';
+import User from '../models/User.js';
 import StockMovement from '../models/StockMovement.js';
 import Counter, { PURCHASE_NO_COUNTER_KEY } from '../models/Counter.js';
 import stockService from './stockService.js';
@@ -107,11 +108,19 @@ export function formatPurchase(doc, movements = null) {
       lineObj.costRupees = lineObj.cost;
       lineObj.amount = toRupees(lineObj.amountPaise);
       lineObj.amountRupees = lineObj.amount;
+      lineObj.receivedQty = Number(lineObj.receivedQty) || 0;
+      lineObj.receivedQtyBase = Number(lineObj.receivedQtyBase) || 0;
+      lineObj.pendingQty = Math.max(
+        0,
+        Number(((Number(lineObj.quantity) || 0) - lineObj.receivedQty).toFixed(3))
+      );
       return lineObj;
     });
     obj.lineCount = obj.lines.length;
+    obj.itemCount = obj.lines.length;
   } else {
     obj.lineCount = 0;
+    obj.itemCount = 0;
   }
 
   if (obj.supplierId && typeof obj.supplierId === 'object' && obj.supplierId.name) {
@@ -133,6 +142,72 @@ export function formatPurchase(doc, movements = null) {
   }
 
   return obj;
+}
+
+/**
+ * Resolves ObjectId references in createdBy / postedBy / cancelledBy against User
+ * so single-purchase and mutation responses expose { id, _id, name, email, mobile }.
+ */
+async function populatePurchaseUserRefs(formattedOrList, session = null) {
+  if (!formattedOrList) return formattedOrList;
+  const isArray = Array.isArray(formattedOrList);
+  const docs = isArray ? formattedOrList : [formattedOrList];
+  const userFields = ['createdBy', 'postedBy', 'cancelledBy'];
+
+  const idsToFetch = new Set();
+  for (const doc of docs) {
+    if (!doc) continue;
+    for (const field of userFields) {
+      const val = doc[field];
+      if (!val) continue;
+      if (typeof val === 'object' && !(val instanceof mongoose.Types.ObjectId)) {
+        if (val.name || val.email || val.mobile) continue;
+        const nestedId = val._id || val.id;
+        if (nestedId && mongoose.Types.ObjectId.isValid(String(nestedId))) {
+          idsToFetch.add(String(nestedId));
+        }
+      } else if (mongoose.Types.ObjectId.isValid(String(val))) {
+        idsToFetch.add(String(val));
+      }
+    }
+  }
+
+  const userMap = new Map();
+  if (idsToFetch.size > 0) {
+    const objectIds = Array.from(idsToFetch).map((id) => new mongoose.Types.ObjectId(id));
+    const users = await User.find({ _id: { $in: objectIds } })
+      .select('name email mobile')
+      .session(session || null)
+      .lean();
+    for (const u of users) {
+      userMap.set(String(u._id), {
+        _id: String(u._id),
+        id: String(u._id),
+        name: u.name || '',
+        email: u.email || null,
+        mobile: u.mobile || null,
+      });
+    }
+  }
+
+  for (const doc of docs) {
+    if (!doc) continue;
+    for (const field of userFields) {
+      const val = doc[field];
+      if (!val) continue;
+      if (typeof val === 'object' && !(val instanceof mongoose.Types.ObjectId)) {
+        if (val.name || val.email || val.mobile) continue;
+        const nestedId = val._id || val.id;
+        if (nestedId && userMap.has(String(nestedId))) {
+          doc[field] = userMap.get(String(nestedId));
+        }
+      } else if (userMap.has(String(val))) {
+        doc[field] = userMap.get(String(val));
+      }
+    }
+  }
+
+  return isArray ? docs : docs[0];
 }
 
 /**
@@ -213,6 +288,82 @@ async function processPurchaseLines({ storeId, rawLines = [], session = null }) 
   }
 
   return processed;
+}
+
+/**
+ * Computes line quantities to receive now (supports both full receipt and partial receipt).
+ * Updates line.receivedQty and line.receivedQtyBase in place on the Mongoose subdocuments.
+ */
+function resolveLinesToReceive(purchaseLines = [], receivedLines = null) {
+  const hasPartialPayload = Array.isArray(receivedLines) && receivedLines.length > 0;
+  const entryByLineId = new Map();
+  const entryByItemId = new Map();
+
+  if (hasPartialPayload) {
+    for (const entry of receivedLines) {
+      if (entry?.lineId) {
+        entryByLineId.set(String(entry.lineId), entry);
+      } else if (entry?.itemId) {
+        entryByItemId.set(String(entry.itemId), entry);
+      }
+    }
+  }
+
+  const linesToReceive = [];
+
+  for (const line of purchaseLines) {
+    const orderedQty = Number(line.quantity) || 0;
+    const alreadyReceived = Number(line.receivedQty) || 0;
+    const remainingQty = Math.max(0, Number((orderedQty - alreadyReceived).toFixed(3)));
+    if (remainingQty <= 0) continue;
+
+    let qtyNow = remainingQty;
+    if (hasPartialPayload) {
+      const matchedEntry =
+        entryByLineId.get(String(line.lineId)) ||
+        entryByLineId.get(String(line._id)) ||
+        entryByItemId.get(String(line.itemId));
+
+      if (!matchedEntry) {
+        qtyNow = 0;
+      } else {
+        const rawQty = Number(matchedEntry.receivedQty);
+        if (!Number.isFinite(rawQty) || rawQty < 0) {
+          throw new AppError(`Invalid received quantity for item "${line.itemName}"`, 400);
+        }
+        qtyNow = Number(rawQty.toFixed(3));
+        if (qtyNow > remainingQty) {
+          throw new AppError(
+            `Received quantity (${qtyNow}) exceeds remaining quantity (${remainingQty}) for "${line.itemName}"`,
+            400
+          );
+        }
+      }
+    }
+
+    if (qtyNow <= 0) continue;
+
+    const unitsPerPack = Number(line.unitsPerPack) || 1;
+    const qtyBaseNow =
+      line.unitType === 'PACK'
+        ? Number((qtyNow * unitsPerPack).toFixed(3))
+        : Number(qtyNow.toFixed(3));
+
+    line.receivedQty = Number((alreadyReceived + qtyNow).toFixed(3));
+    line.receivedQtyBase = Number(((Number(line.receivedQtyBase) || 0) + qtyBaseNow).toFixed(3));
+
+    linesToReceive.push({
+      line,
+      qtyNow,
+      qtyBaseNow,
+    });
+  }
+
+  if (linesToReceive.length === 0) {
+    throw new AppError('At least one line item must have a received quantity greater than 0', 400);
+  }
+
+  return linesToReceive;
 }
 
 export const purchaseService = {
@@ -458,14 +609,23 @@ export const purchaseService = {
   },
 
   /**
-   * Posts a purchase within a single Mongoose transaction.
-   * Atomically claims the draft, assigns purchaseNumber, and creates StockMovements.
+   * Posts/receives a purchase within a single Mongoose transaction.
+   * Supports both full receipts (status -> 'posted') and partial receipts ('partially_received').
+   * Creates StockMovements (type: 'PURCHASE') and updates each Item's purchasePrice.
    */
-  async postPurchase({ storeId, purchaseId, idempotencyKey, actor }) {
-    if (!idempotencyKey || !String(idempotencyKey).trim()) {
+  async postPurchase({
+    storeId,
+    purchaseId,
+    idempotencyKey = null,
+    receivedLines = null,
+    requireIdempotency = true,
+    actor,
+  }) {
+    if (requireIdempotency && (!idempotencyKey || !String(idempotencyKey).trim())) {
       throw new AppError('Idempotency-Key header is required for posting', 400);
     }
-    const cleanIdempotency = String(idempotencyKey).trim();
+    const cleanIdempotency =
+      idempotencyKey && String(idempotencyKey).trim() ? String(idempotencyKey).trim() : null;
 
     if (!mongoose.Types.ObjectId.isValid(String(purchaseId))) {
       throw new AppError('Invalid purchase ID format', 400);
@@ -481,10 +641,18 @@ export const purchaseService = {
     }
 
     if (initialPurchase.status === 'posted') {
-      if (initialPurchase.postIdempotencyKey === cleanIdempotency) {
+      if (cleanIdempotency && initialPurchase.postIdempotencyKey === cleanIdempotency) {
         return formatPurchase(initialPurchase);
       }
-      throw new AppError('Purchase is already posted', 409);
+      throw new AppError('Purchase is already posted', 400);
+    }
+
+    if (
+      initialPurchase.status === 'partially_received' &&
+      cleanIdempotency &&
+      initialPurchase.postIdempotencyKey === cleanIdempotency
+    ) {
+      return formatPurchase(initialPurchase);
     }
 
     if (initialPurchase.status === 'cancelled') {
@@ -530,9 +698,11 @@ export const purchaseService = {
       }
     }
 
-    // Ensure database supports transactions
-    const isReplicaSet = Boolean(mongoose.connection?.client?.topology?.description?.setName);
-    if (!isReplicaSet) {
+    // Ensure connected MongoDB supports transactions
+    if (
+      mongoose.connection?.readyState === 1 &&
+      !mongoose.connection?.client?.topology?.description?.setName
+    ) {
       throw new AppError('Transactions are not available: MongoDB must run as a replica set', 500);
     }
 
@@ -541,83 +711,129 @@ export const purchaseService = {
 
     try {
       await session.withTransaction(async () => {
-        // Atomically claim the draft
-        const claimed = await Purchase.findOneAndUpdate(
-          scopeToStore({ _id: purchaseId, status: 'draft' }, storeId),
-          {
-            $set: {
-              status: 'posted',
-              postedAt: new Date(),
-              postedBy: actor,
-              postIdempotencyKey: cleanIdempotency,
-              updatedBy: actor,
-            },
-          },
-          { new: true, session }
-        );
+        const txPurchase = await Purchase.findOne(
+          scopeToStore({ _id: purchaseId }, storeId)
+        ).session(session);
 
-        if (!claimed) {
-          // Concurrent post attempt
-          const current = await Purchase.findOne(
-            scopeToStore({ _id: purchaseId }, storeId)
-          ).session(session);
-
-          if (current && current.status === 'posted') {
-            if (current.postIdempotencyKey === cleanIdempotency) {
-              finalPostedDoc = current;
-              return;
-            }
-            throw new AppError('Purchase is already posted', 409);
-          }
-          throw new AppError('Concurrent modification or invalid state on purchase', 409);
+        if (!txPurchase) {
+          throw new AppError('Purchase not found in this store', 404);
         }
 
-        // Assign purchaseNumber from per-store Counter (PUR-000001)
-        const seq = await incrementPurchaseNoCounter(storeId, session);
-        const purchaseNumber = `PUR-${String(seq).padStart(6, '0')}`;
-        claimed.purchaseNumber = purchaseNumber;
-        await claimed.save({ session });
+        if (txPurchase.status === 'posted') {
+          if (cleanIdempotency && txPurchase.postIdempotencyKey === cleanIdempotency) {
+            finalPostedDoc = txPurchase;
+            return;
+          }
+          throw new AppError('Purchase is already posted', 400);
+        }
 
-        // Create one StockMovement per line
-        for (const line of claimed.lines) {
+        if (
+          txPurchase.status === 'partially_received' &&
+          cleanIdempotency &&
+          txPurchase.postIdempotencyKey === cleanIdempotency
+        ) {
+          finalPostedDoc = txPurchase;
+          return;
+        }
+
+        if (txPurchase.status === 'cancelled') {
+          throw new AppError('Cannot post a cancelled purchase', 409);
+        }
+
+        const linesToReceive = resolveLinesToReceive(txPurchase.lines, receivedLines);
+
+        // Assign purchaseNumber from per-store Counter on first receipt (PUR-000001)
+        if (!txPurchase.purchaseNumber) {
+          const seq = await incrementPurchaseNoCounter(storeId, session);
+          txPurchase.purchaseNumber = `PUR-${String(seq).padStart(6, '0')}`;
+        }
+
+        const isFullyReceived = txPurchase.lines.every(
+          (l) => Number((Number(l.receivedQty) || 0).toFixed(3)) >= Number((Number(l.quantity) || 0).toFixed(3))
+        );
+
+        txPurchase.status = isFullyReceived ? 'posted' : 'partially_received';
+        if (isFullyReceived) {
+          txPurchase.postedAt = new Date();
+          txPurchase.postedBy = actor;
+        }
+        if (cleanIdempotency) {
+          txPurchase.postIdempotencyKey = cleanIdempotency;
+        }
+        txPurchase.updatedBy = actor;
+        await txPurchase.save({ session });
+
+        // Create StockMovement and update Item purchasePrice per received line
+        for (const entry of linesToReceive) {
+          const { line, qtyBaseNow } = entry;
+
           const movement = new StockMovement({
             storeId,
             itemId: line.itemId,
             type: 'PURCHASE',
-            quantityBase: line.quantityBase,
-            effectiveDate: claimed.receivedDate,
-            reference: `${claimed.purchaseNumber} / ${claimed.supplierInvoiceNo}`,
-            reason: `Purchase receipt ${claimed.purchaseNumber}`,
+            quantityBase: qtyBaseNow,
+            effectiveDate: txPurchase.receivedDate,
+            reference: `${txPurchase.purchaseNumber} / ${txPurchase.supplierInvoiceNo}`,
+            referenceType: 'PURCHASE',
+            referenceId: txPurchase._id,
+            referenceNumber: txPurchase.purchaseNumber,
+            reason: `Purchase receipt ${txPurchase.purchaseNumber}`,
             sourceType: 'Purchase',
-            sourceId: claimed._id,
+            sourceId: txPurchase._id,
             sourceLineId: line.lineId || line._id,
             createdBy: actor,
             createdAt: new Date(),
           });
           await movement.save({ session });
+
+          // Update Item's purchasePrice to latest unitCost (per base selling unit)
+          const unitsPerPack = Number(line.unitsPerPack) || 1;
+          const rawCostPaise = Number(line.costPaise) || 0;
+          const unitCostPaise =
+            line.unitType === 'PACK' && unitsPerPack > 1
+              ? Math.round(rawCostPaise / unitsPerPack)
+              : Math.round(rawCostPaise);
+          const unitCostRupees = toRupees(unitCostPaise);
+
+          await Item.updateOne(
+            scopeToStore({ _id: line.itemId }, storeId),
+            {
+              $set: {
+                purchasePrice: unitCostRupees,
+                purchasePricePaise: unitCostPaise,
+                updatedBy: actor,
+              },
+            },
+            { session }
+          );
         }
 
         // Write audit entry
         await auditService.log({
           actor,
           storeId,
-          action: 'PURCHASE_POST',
+          action: isFullyReceived ? 'PURCHASE_POST' : 'PURCHASE_PARTIAL_RECEIVE',
           entity: 'Purchase',
-          entityId: claimed._id,
-          after: claimed.toObject(),
-          reason: `Purchase ${claimed.purchaseNumber} posted`,
+          entityId: txPurchase._id,
+          after: txPurchase.toObject(),
+          reason: isFullyReceived
+            ? `Purchase ${txPurchase.purchaseNumber} posted`
+            : `Purchase ${txPurchase.purchaseNumber} partially received`,
         });
 
-        finalPostedDoc = claimed;
+        finalPostedDoc = txPurchase;
       });
     } finally {
       await session.endSession();
     }
 
-    const populated = await Purchase.findById(finalPostedDoc._id)
-      .populate('supplierId', 'name contactPerson mobile address gstin');
+    const populated = await Purchase.findById(finalPostedDoc._id).populate(
+      'supplierId',
+      'name contactPerson mobile address gstin'
+    );
 
-    return formatPurchase(populated || finalPostedDoc);
+    const formatted = formatPurchase(populated || finalPostedDoc);
+    return populatePurchaseUserRefs(formatted);
   },
 
   /**
@@ -651,8 +867,10 @@ export const purchaseService = {
       throw new AppError('Purchase is already cancelled', 409);
     }
 
-    const isReplicaSet = Boolean(mongoose.connection?.client?.topology?.description?.setName);
-    if (!isReplicaSet) {
+    if (
+      mongoose.connection?.readyState === 1 &&
+      !mongoose.connection?.client?.topology?.description?.setName
+    ) {
       throw new AppError('Transactions are not available: MongoDB must run as a replica set', 500);
     }
 
@@ -733,7 +951,8 @@ export const purchaseService = {
     const populated = await Purchase.findById(finalCancelledDoc._id)
       .populate('supplierId', 'name contactPerson mobile address gstin');
 
-    return formatPurchase(populated || finalCancelledDoc);
+    const formatted = formatPurchase(populated || finalCancelledDoc);
+    return populatePurchaseUserRefs(formatted);
   },
 
   /**
@@ -789,7 +1008,7 @@ export const purchaseService = {
       }
     }
 
-    if (filters.status && ['draft', 'posted', 'cancelled'].includes(filters.status)) {
+    if (filters.status && ['draft', 'partially_received', 'posted', 'cancelled'].includes(filters.status)) {
       query.status = filters.status;
     }
 
@@ -855,7 +1074,11 @@ export const purchaseService = {
     }
 
     let movements = null;
-    if (purchase.status === 'posted' || purchase.status === 'cancelled') {
+    if (
+      purchase.status === 'posted' ||
+      purchase.status === 'partially_received' ||
+      purchase.status === 'cancelled'
+    ) {
       movements = await StockMovement.find(
         scopeToStore({ sourceId: purchase._id }, storeId)
       )
@@ -864,7 +1087,8 @@ export const purchaseService = {
         .lean();
     }
 
-    return formatPurchase(purchase, movements);
+    const formatted = formatPurchase(purchase, movements);
+    return populatePurchaseUserRefs(formatted, session);
   },
 };
 

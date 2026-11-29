@@ -99,6 +99,16 @@ const itemSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    purchasePrice: {
+      type: Number,
+      default: null,
+      min: [0, 'Purchase price cannot be negative'],
+    },
+    purchasePricePaise: {
+      type: Number,
+      default: null,
+      min: [0, 'Purchase price in paise cannot be negative'],
+    },
     tax: {
       type: taxSchema,
       default: () => ({}),

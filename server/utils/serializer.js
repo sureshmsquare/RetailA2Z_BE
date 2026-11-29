@@ -31,6 +31,7 @@ export function serializeItemForRole(item, role) {
     'cost',
     'costPrice',
     'purchasePrice',
+    'purchasePricePaise',
     'sellingPrice',
     'sellingPricePaise',
     'price',

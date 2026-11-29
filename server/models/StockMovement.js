@@ -39,6 +39,20 @@ const stockMovementSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    referenceType: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    referenceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    referenceNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     reason: {
       type: String,
       trim: true,
