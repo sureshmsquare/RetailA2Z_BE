@@ -126,6 +126,10 @@ function formatItemForResponse(itemDoc, stockBalance = null, categoryDoc = null,
 
   obj.sellingPrice = toRupees(obj.sellingPricePaise);
   obj.mrp = toRupees(obj.mrpPaise);
+  obj.purchasePrice =
+    obj.purchasePrice !== null && obj.purchasePrice !== undefined
+      ? obj.purchasePrice
+      : toRupees(obj.purchasePricePaise);
   obj.codeSource = obj.codeSource || 'manual';
   obj.reorderPoint = obj.reorderPoint ?? 0;
 

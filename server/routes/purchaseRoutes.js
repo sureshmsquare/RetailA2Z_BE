@@ -7,6 +7,7 @@ import {
   validateCreatePurchaseDraft,
   validateUpdatePurchaseDraft,
   validatePostPurchase,
+  validateReceivePurchase,
   validateCancelPurchase,
   validateListPurchases,
 } from '../validators/purchaseValidators.js';
@@ -31,6 +32,7 @@ router.put('/:id', validateUpdatePurchaseDraft, validate, purchaseController.upd
 
 // Post purchase (moves stock, assigns purchaseNumber)
 router.post('/:id/post', validatePostPurchase, validate, purchaseController.postPurchase);
+router.post('/:id/receive', validateReceivePurchase, validate, purchaseController.receivePurchase);
 
 // Cancel posted purchase (creates reverse movements)
 router.post('/:id/cancel', validateCancelPurchase, validate, purchaseController.cancelPurchase);

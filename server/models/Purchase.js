@@ -47,6 +47,16 @@ const purchaseLineSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    receivedQty: {
+      type: Number,
+      default: 0,
+      min: [0, 'Received quantity cannot be negative'],
+    },
+    receivedQtyBase: {
+      type: Number,
+      default: 0,
+      min: [0, 'Received base quantity cannot be negative'],
+    },
     unitLabel: {
       type: String,
       trim: true,
@@ -110,7 +120,7 @@ const purchaseSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['draft', 'posted', 'cancelled'],
+      enum: ['draft', 'partially_received', 'posted', 'cancelled'],
       default: 'draft',
       index: true,
     },

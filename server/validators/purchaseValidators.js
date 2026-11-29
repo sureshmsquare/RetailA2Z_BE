@@ -156,6 +156,32 @@ export const validatePostPurchase = [
       }
       return true;
     }),
+
+  body('lines')
+    .optional()
+    .isArray()
+    .withMessage('Lines must be an array'),
+
+  body('lines.*.receivedQty')
+    .optional()
+    .isFloat({ min: 0 })
+    .withMessage('Received quantity cannot be negative'),
+];
+
+export const validateReceivePurchase = [
+  param('id')
+    .custom(isValidObjectId)
+    .withMessage('Invalid purchase ID format'),
+
+  body('lines')
+    .optional()
+    .isArray()
+    .withMessage('Lines must be an array'),
+
+  body('lines.*.receivedQty')
+    .optional()
+    .isFloat({ min: 0 })
+    .withMessage('Received quantity cannot be negative'),
 ];
 
 export const validateCancelPurchase = [
@@ -179,8 +205,8 @@ export const validateListPurchases = [
 
   query('status')
     .optional({ nullable: true, checkFalsy: true })
-    .isIn(['draft', 'posted', 'cancelled'])
-    .withMessage('Status must be draft, posted, or cancelled'),
+    .isIn(['draft', 'partially_received', 'posted', 'cancelled'])
+    .withMessage('Status must be draft, partially_received, posted, or cancelled'),
 
   query('fromDate')
     .optional({ nullable: true, checkFalsy: true })
