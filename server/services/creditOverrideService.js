@@ -10,6 +10,7 @@ import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
 import { buildLineSignature, computeCreditImpact } from '../utils/billTotals.js';
 import { serializeDraftForRole } from '../utils/serializer.js';
+import { assertDraftAccess } from '../utils/draftAccess.js';
 
 export const creditOverrideService = {
   /**
@@ -34,9 +35,7 @@ export const creditOverrideService = {
         scopeToStore({ _id: draftObjectId }, storeObjectId)
       ).session(session);
 
-      if (!draft) {
-        throw new AppError('Bill draft not found', 404);
-      }
+      assertDraftAccess(draft, actor, userRole, storeObjectId);
 
       if (draft.status !== 'open') {
         throw new AppError(`Cannot request credit override on a ${draft.status} draft`, 400);
@@ -206,9 +205,7 @@ export const creditOverrideService = {
         scopeToStore({ _id: draftObjectId }, storeObjectId)
       ).session(session);
 
-      if (!draft) {
-        throw new AppError('Bill draft not found', 404);
-      }
+      assertDraftAccess(draft, actor, userRole, storeObjectId);
 
       if (expectedVersion !== undefined && draft.version !== Number(expectedVersion)) {
         throw new AppError('DRAFT_VERSION_MISMATCH', 409, {
@@ -478,6 +475,12 @@ export const creditOverrideService = {
       if (!draft) {
         throw new AppError('Bill draft not found', 404);
       }
+
+      if (actor.role !== 'admin') {
+        throw new AppError('Only administrators can approve or reject credit overrides', 403);
+      }
+
+      assertDraftAccess(draft, actor, actor.role, storeObjectId);
 
       // Check draft version mismatch or already auto-expired due to draft edit -> 409 DRAFT_CHANGED (BRD APR-04)
       if (draft.version !== request.draftVersion || request.status === 'expired') {

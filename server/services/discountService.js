@@ -6,6 +6,7 @@ import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
 import { computeTotals, computeDiscount, buildLineSignature } from '../utils/billTotals.js';
 import { serializeDraftForRole } from '../utils/serializer.js';
+import { assertDraftAccess } from '../utils/draftAccess.js';
 import billingService from './billingService.js';
 import auditService from './auditService.js';
 
@@ -34,20 +35,10 @@ export const discountService = {
         scopeToStore({ _id: draftObjectId }, storeObjectId)
       ).session(session);
 
-      if (!draft) {
-        throw new AppError('Bill draft not found', 404);
-      }
+      assertDraftAccess(draft, actor, userRole, storeObjectId);
 
       if (draft.status !== 'open' && draft.status !== 'draft') {
         throw new AppError('Discount can only be requested for open drafts', 400);
-      }
-
-      // Salesman can only request for their own draft
-      if (userRole === 'salesman') {
-        const ownerId = draft.createdBy?.id || draft.createdBy?._id?.toString();
-        if (ownerId && ownerId !== actor._id.toString()) {
-          throw new AppError('Not authorized to request discount for another staff member draft', 403);
-        }
       }
 
       // Concurrency check
@@ -196,16 +187,7 @@ export const discountService = {
         scopeToStore({ _id: draftObjectId }, storeObjectId)
       ).session(session);
 
-      if (!draft) {
-        throw new AppError('Bill draft not found', 404);
-      }
-
-      if (userRole === 'salesman') {
-        const ownerId = draft.createdBy?.id || draft.createdBy?._id?.toString();
-        if (ownerId && ownerId !== actor._id.toString()) {
-          throw new AppError('Not authorized to cancel discount on this draft', 403);
-        }
-      }
+      assertDraftAccess(draft, actor, userRole, storeObjectId);
 
       const request = await DiscountRequest.findOne({
         draftId: draft._id,
@@ -449,6 +431,12 @@ export const discountService = {
       if (!draft) {
         throw new AppError('Bill draft not found', 404);
       }
+
+      if (actor.role !== 'admin') {
+        throw new AppError('Only administrators can approve or reject discounts', 403);
+      }
+
+      assertDraftAccess(draft, actor, actor.role, storeObjectId);
 
       // Check draft version mismatch or already auto-expired due to draft edit -> return 409 DRAFT_CHANGED (BRD APR-03)
       if (draft.version !== request.draftVersion || request.status === 'expired') {

@@ -16,6 +16,7 @@ import { evaluateDraft } from './billValidationService.js';
 import { stockService } from './stockService.js';
 import auditService from './auditService.js';
 import { serializeDraftForRole } from '../utils/serializer.js';
+import { assertDraftAccess } from '../utils/draftAccess.js';
 import billingConfig from '../config/billingConfig.js';
 
 function escapeRegex(value) {
@@ -260,6 +261,7 @@ function buildSpecText(item) {
  * Billing Service - All business logic and database queries for Bill Drafts.
  */
 export const billingService = {
+  assertDraftAccess,
   buildValidationContext,
   /**
    * Creates a new bill draft.
@@ -347,16 +349,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Cannot edit a discarded or finalized draft', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     // Optimistic concurrency check
@@ -424,16 +420,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Cannot edit a discarded draft', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     // Optimistic concurrency check
@@ -746,16 +736,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Cannot edit a discarded draft', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     if (data.expectedVersion !== undefined && data.expectedVersion !== null) {
@@ -873,16 +857,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Cannot edit a discarded draft', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     if (data.expectedVersion !== undefined && data.expectedVersion !== null) {
@@ -1043,16 +1021,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Cannot edit a discarded draft', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     if (expectedVersion !== undefined && expectedVersion !== null) {
@@ -1097,16 +1069,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Only open drafts can be discarded', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     if (expectedVersion !== undefined && expectedVersion !== null) {
@@ -1151,16 +1117,10 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     if (draft.status !== 'open') {
       throw new AppError('Cannot edit a discarded draft', 400);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
     }
 
     if (expectedVersion !== undefined && expectedVersion !== null) {
@@ -1236,13 +1196,7 @@ export const billingService = {
       scopeToStore({ _id: draftId }, storeObjectId)
     ).session(session || null);
 
-    if (!draft) {
-      throw new AppError('Bill draft not found', 404);
-    }
-
-    if (userRole === 'salesman' && draft.ownerId.toString() !== actor._id.toString()) {
-      throw new AppError('Bill draft not found', 404);
-    }
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
 
     const context = await buildValidationContext(storeObjectId, draft, session);
     return serializeDraftForRole(draft, userRole, context);
@@ -1341,11 +1295,13 @@ export const billingService = {
         customerObj = {
           id: d.customerId._id ? d.customerId._id.toString() : d.customerId.toString(),
           name: d.customerId.name || 'Unknown',
+          mobile: d.customerId.mobile || '',
         };
       } else if (d.walkIn && (d.walkIn.name || d.walkIn.mobile)) {
         customerObj = {
           id: null,
           name: d.walkIn.name ? `${d.walkIn.name} (Walk-in)` : 'Walk-in',
+          mobile: d.walkIn.mobile || '',
         };
       }
 
@@ -1363,27 +1319,27 @@ export const billingService = {
         draftNumber: d.draftNumber,
         billType: d.billType,
         customer: customerObj,
-        lines,
         lineCount,
         itemsCount: lineCount,
-        totalPaise,
+        status: d.status,
+        discountStatus: d.discountStatus || 'none',
+        version: d.version || 1,
         total: totalRupees,
         totals: {
           total: totalRupees,
-          totalPaise,
         },
         summary: {
           lineCount,
           itemsCount: lineCount,
         },
-        status: d.status,
+        createdAt: d.createdAt,
+        updatedAt: d.updatedAt,
         ...(userRole === 'admin'
           ? {
               ownerName: d.ownerId?.name || (d.createdBy?.name || 'Unknown'),
               createdByName: d.ownerId?.name || (d.createdBy?.name || 'Unknown'),
             }
           : {}),
-        updatedAt: d.updatedAt,
       };
     });
 
@@ -1516,4 +1472,5 @@ export const billingService = {
   },
 };
 
+export { assertDraftAccess };
 export default billingService;
