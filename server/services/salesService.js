@@ -15,6 +15,7 @@ import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
 import { computeTotals, buildLineSignature } from '../utils/billTotals.js';
 import { addDaysInStoreTz } from '../utils/storeDate.js';
+import { assertDraftAccess } from '../utils/draftAccess.js';
 
 /**
  * Generates an auto-incremented, collision-free invoiceNumber (e.g. INV-000001) for the store.
@@ -131,6 +132,8 @@ export async function postDraftBill({
   if (!draft) {
     throw new AppError('Bill draft not found', 404);
   }
+
+  assertDraftAccess(draft, actor, userRole, storeObjectId);
 
   // 2. Check for duplicate submission / idempotency retry (UAT-08)
   if (draft.status === 'posted' || draft.invoiceId) {
@@ -659,7 +662,7 @@ export async function getInvoicePrintData({ storeId, invoiceId, actor, userRole 
   }
 
   const storeTimezone = store?.timezone || 'Asia/Kolkata';
-  const invoiceData = formatInvoiceForResponse(invoice, 'admin', storeTimezone); // Print includes item amounts
+  const invoiceData = formatInvoiceForResponse(invoice, userRole, storeTimezone);
 
   const addr = store?.address;
   const formattedAddress = addr
