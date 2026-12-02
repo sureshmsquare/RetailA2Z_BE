@@ -92,12 +92,14 @@ export function serializeDraftForRole(draft, role, context = {}) {
 
   const rawLines = raw.lines || [];
 
-  // Group total requested quantity per item across all matched lines
+  // Group total requested quantity per item across all matched lines (milli-safe)
   const totalRequestedByItem = {};
   for (const line of rawLines) {
     if (line.itemId && line.status === 'matched') {
       const idStr = line.itemId.toString();
-      totalRequestedByItem[idStr] = (totalRequestedByItem[idStr] || 0) + (Number(line.quantityBase) || 0);
+      const prevMilli = Math.round((totalRequestedByItem[idStr] || 0) * 1000);
+      const addMilli = Math.round((Number(line.quantityBase) || 0) * 1000);
+      totalRequestedByItem[idStr] = (prevMilli + addMilli) / 1000;
     }
   }
 
@@ -159,8 +161,8 @@ export function serializeDraftForRole(draft, role, context = {}) {
   // Calculate summary
   const matchedLines = rawLines.filter((l) => l.status === 'matched');
   const unclearLines = rawLines.filter((l) => l.status === 'unclear');
-  const unitCountRaw = matchedLines.reduce(
-    (acc, l) => acc + (Number(l.quantityBase) || 0),
+  const unitCountMilli = matchedLines.reduce(
+    (acc, l) => acc + Math.round((Number(l.quantityBase) || 0) * 1000),
     0
   );
 
@@ -168,12 +170,23 @@ export function serializeDraftForRole(draft, role, context = {}) {
     lineCount: rawLines.length,
     matchedCount: matchedLines.length,
     unclearCount: unclearLines.length,
-    unitCount: Math.round(unitCountRaw * 1000) / 1000,
+    unitCount: Math.round(unitCountMilli) / 1000,
   };
+
+  // Enrich matched lines with fallback taxRatePercent from itemsMap if missing on legacy draft lines
+  const enrichedForTotals = rawLines.map((line) => {
+    if (line.taxRatePercent !== undefined && line.taxRatePercent !== null) return line;
+    const item = line.itemId ? itemsMap.get(line.itemId.toString()) : null;
+    if (!item) return line;
+    return {
+      ...(line.toObject ? line.toObject() : line),
+      taxRatePercent: Number(item?.tax?.taxRatePercent) || 0,
+    };
+  });
 
   // Calculate totals
   const approvedDiscount = raw.discountStatus === 'approved' ? Number(raw.discountPaise) || 0 : 0;
-  const computedTotals = computeTotals(rawLines, config, approvedDiscount);
+  const computedTotals = computeTotals(enrichedForTotals, config, approvedDiscount);
 
   const totals = {
     total: toRupees(computedTotals.totalPaise),

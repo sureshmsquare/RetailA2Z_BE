@@ -171,8 +171,12 @@ export const stockService = {
       throw new AppError('Reason is mandatory for stock adjustment', 400);
     }
 
-    const qty = Number(quantity);
-    if (!Number.isFinite(qty) || qty === 0) {
+    const rawQty = Number(quantity);
+    if (!Number.isFinite(rawQty) || rawQty === 0) {
+      throw new AppError('Adjustment quantity must be a non-zero number', 400);
+    }
+    const qty = Math.round(rawQty * 1000) / 1000;
+    if (qty === 0) {
       throw new AppError('Adjustment quantity must be a non-zero number', 400);
     }
 

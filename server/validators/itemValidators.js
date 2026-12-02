@@ -3,6 +3,20 @@ import mongoose from 'mongoose';
 
 const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(value);
 
+function resolveBodyMoneyPaise(bodyObj, paiseField, rupeeField) {
+  const rawPaise = bodyObj?.[paiseField];
+  if (rawPaise !== undefined && rawPaise !== null && rawPaise !== '') {
+    const num = Number(rawPaise);
+    return Number.isFinite(num) ? Math.round(num) : null;
+  }
+  const rawRupee = bodyObj?.[rupeeField];
+  if (rawRupee !== undefined && rawRupee !== null && rawRupee !== '') {
+    const num = Number(rawRupee);
+    return Number.isFinite(num) ? Math.round(num * 100) : null;
+  }
+  return null;
+}
+
 export const validateCreateItem = [
   body('productCode')
     .optional({ nullable: true })
@@ -25,14 +39,47 @@ export const validateCreateItem = [
     .optional({ nullable: true })
     .isFloat({ min: 0 })
     .withMessage('MRP must be a non-negative number'),
+  body('mrpPaise')
+    .optional({ nullable: true })
+    .isFloat({ min: 0 })
+    .withMessage('MRP in paise must be a non-negative number'),
   body('sellingPrice')
     .optional({ nullable: true })
     .isFloat({ min: 0 })
     .withMessage('Selling price must be a non-negative number'),
+  body('sellingPricePaise')
+    .optional({ nullable: true })
+    .isFloat({ min: 0 })
+    .withMessage('Selling price in paise must be a non-negative number'),
+  body('purchasePrice')
+    .optional({ nullable: true, checkFalsy: true })
+    .isFloat({ min: 0 })
+    .withMessage('Purchase price must be a non-negative number'),
+  body('purchasePricePaise')
+    .optional({ nullable: true, checkFalsy: true })
+    .isInt({ min: 0 })
+    .withMessage('Purchase price in paise must be a non-negative integer'),
   body('tax.taxRatePercent')
     .optional()
     .isFloat({ min: 0, max: 100 })
     .withMessage('Tax rate percent must be between 0 and 100'),
+  body().custom((val, { req }) => {
+    const effectiveMrpPaise = resolveBodyMoneyPaise(req.body, 'mrpPaise', 'mrp');
+    const effectiveSellingPaise = resolveBodyMoneyPaise(
+      req.body,
+      'sellingPricePaise',
+      'sellingPrice'
+    );
+    if (
+      effectiveMrpPaise !== null &&
+      effectiveMrpPaise > 0 &&
+      effectiveSellingPaise !== null &&
+      effectiveSellingPaise > effectiveMrpPaise
+    ) {
+      throw new Error('Selling price cannot exceed MRP.');
+    }
+    return true;
+  }),
 ];
 
 export const validateUpdateItem = [
@@ -54,6 +101,14 @@ export const validateUpdateItem = [
     .optional()
     .isFloat({ min: 0 })
     .withMessage('Reorder point must be a non-negative number'),
+  body('purchasePrice')
+    .optional({ nullable: true, checkFalsy: true })
+    .isFloat({ min: 0 })
+    .withMessage('Purchase price must be a non-negative number'),
+  body('purchasePricePaise')
+    .optional({ nullable: true, checkFalsy: true })
+    .isInt({ min: 0 })
+    .withMessage('Purchase price in paise must be a non-negative integer'),
   body('sellingPrice')
     .custom((val) => {
       if (val !== undefined) {
@@ -75,10 +130,36 @@ export const validateSetPrice = [
     .custom(isValidObjectId)
     .withMessage('Invalid item ID format'),
   body('price')
-    .notEmpty()
-    .withMessage('Selling price is required')
+    .optional()
     .isFloat({ min: 0 })
     .withMessage('Selling price must be a non-negative number'),
+  body('pricePaise')
+    .optional()
+    .isInt({ min: 0 })
+    .withMessage('Selling price in paise must be a non-negative integer'),
+  body('sellingPricePaise')
+    .optional()
+    .isInt({ min: 0 })
+    .withMessage('Selling price in paise must be a non-negative integer'),
+  body().custom((val, { req }) => {
+    const hasPrice =
+      (req.body.price !== undefined && req.body.price !== null && req.body.price !== '') ||
+      (req.body.pricePaise !== undefined && req.body.pricePaise !== null && req.body.pricePaise !== '') ||
+      (req.body.sellingPricePaise !== undefined &&
+        req.body.sellingPricePaise !== null &&
+        req.body.sellingPricePaise !== '');
+    if (!hasPrice) {
+      throw new Error('Selling price is required');
+    }
+    const mrpPaise = resolveBodyMoneyPaise(req.body, 'mrpPaise', 'mrp');
+    const sellingPaise =
+      resolveBodyMoneyPaise(req.body, 'sellingPricePaise', 'price') ??
+      resolveBodyMoneyPaise(req.body, 'pricePaise', 'price');
+    if (mrpPaise !== null && mrpPaise > 0 && sellingPaise !== null && sellingPaise > mrpPaise) {
+      throw new Error('Selling price cannot exceed MRP.');
+    }
+    return true;
+  }),
   body('reason')
     .optional()
     .trim(),

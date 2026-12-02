@@ -252,7 +252,7 @@ async function processPurchaseLines({ storeId, rawLines = [], session = null }) 
     // Support both cost (in rupees) and costPaise (in paise)
     let costPaise = 0;
     if (rawLine.costPaise !== undefined && rawLine.costPaise !== null) {
-      costPaise = Number(rawLine.costPaise);
+      costPaise = Math.round(Number(rawLine.costPaise));
     } else if (rawLine.cost !== undefined && rawLine.cost !== null) {
       costPaise = toPaise(rawLine.cost);
     }

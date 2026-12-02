@@ -26,80 +26,145 @@ export function computeLineAmount(quantityBase, ratePaise) {
 }
 
 /**
- * Computes draft totals, item count, unit count, and informational tax breakup.
+ * Splits total GST taxPaise cleanly into integer CGST/SGST (intra-state) or IGST (inter-state),
+ * guaranteeing cgstPaise + sgstPaise + igstPaise === taxPaise.
+ */
+export function splitGstTaxPaise(taxPaise, isInterState = false) {
+  const safeTax = Math.max(0, Math.round(Number(taxPaise) || 0));
+  if (isInterState) {
+    return {
+      cgstPaise: 0,
+      sgstPaise: 0,
+      igstPaise: safeTax,
+    };
+  }
+  const cgstPaise = Math.floor(safeTax / 2);
+  const sgstPaise = safeTax - cgstPaise;
+  return {
+    cgstPaise,
+    sgstPaise,
+    igstPaise: 0,
+  };
+}
+
+/**
+ * Allocates an integer discountPaise proportionally across lines in integer paise,
+ * giving any rounding remainder to the final line so the sum equals discountPaise exactly.
+ */
+export function allocateDiscountAcrossLinesPaise(lines = [], rawDiscountPaise = 0) {
+  const grossList = lines.map((line) => {
+    if (line.amountPaise !== undefined && line.amountPaise !== null && !isNaN(Number(line.amountPaise))) {
+      return Math.max(0, Math.round(Number(line.amountPaise)));
+    }
+    return computeLineAmount(line.quantityBase ?? line.quantity, line.rateSnapshotPaise ?? 0);
+  });
+
+  const subtotalPaise = grossList.reduce((acc, g) => acc + g, 0);
+  const discountPaise = Math.min(subtotalPaise, Math.max(0, Math.round(Number(rawDiscountPaise) || 0)));
+
+  if (lines.length === 0) {
+    return { subtotalPaise: 0, discountPaise: 0, lineDiscountList: [], lineNetList: [] };
+  }
+
+  if (discountPaise === 0 || subtotalPaise === 0) {
+    return {
+      subtotalPaise,
+      discountPaise: 0,
+      lineDiscountList: grossList.map(() => 0),
+      lineNetList: grossList,
+    };
+  }
+
+  let allocatedSum = 0;
+  const lineDiscountList = grossList.map((lineGross, idx) => {
+    let lineDiscount = 0;
+    if (idx === grossList.length - 1) {
+      lineDiscount = Math.min(lineGross, Math.max(0, discountPaise - allocatedSum));
+    } else {
+      lineDiscount = Math.min(
+        lineGross,
+        Math.max(0, Math.round((lineGross * discountPaise) / subtotalPaise))
+      );
+      allocatedSum += lineDiscount;
+    }
+    return lineDiscount;
+  });
+
+  const lineNetList = grossList.map((gross, idx) => gross - lineDiscountList[idx]);
+  return { subtotalPaise, discountPaise, lineDiscountList, lineNetList };
+}
+
+/**
+ * Computes draft totals, item count, unit count, and tax breakup (in integer paise)
+ * after proportional line discount allocation.
  *
  * @param {Array<object>} lines - Array of bill draft line objects
- * @param {object} [config] - Billing configuration (ROUND_OFF_MODE, etc.)
+ * @param {object} [config] - Billing configuration (ROUND_OFF_MODE, isInterState, etc.)
  * @param {number} [optDiscountPaise] - Optional approved discount in paise
  * @returns {object} { subtotalPaise, discountPaise, roundOffPaise, totalPaise, itemCount, unitCount, taxBreakup }
  */
 export function computeTotals(lines = [], config = {}, optDiscountPaise) {
-  let subtotalPaise = 0;
-  let itemCount = 0;
-  let unitCountRaw = 0;
-  const taxGroupMap = new Map(); // ratePercent -> { ratePercent, grossPaise }
+  const matchedLines = (lines || []).filter((l) => l.status === undefined || l.status === 'matched');
+  const requestedDiscount =
+    optDiscountPaise !== undefined ? optDiscountPaise : config && config.discountPaise;
 
-  for (const line of lines) {
-    if (line.status !== 'matched') continue;
-
-    const amount = Number(line.amountPaise) || 0;
-    subtotalPaise += amount;
-    itemCount += 1;
-    unitCountRaw += Number(line.quantityBase) || 0;
-
-    // Informational tax breakup for items with taxRatePercent > 0
-    const taxRate = line.taxRatePercent !== undefined && line.taxRatePercent !== null
-      ? Number(line.taxRatePercent)
-      : (line.tax && line.tax.taxRatePercent !== undefined ? Number(line.tax.taxRatePercent) : null);
-
-    if (taxRate !== null && !isNaN(taxRate) && taxRate > 0) {
-      if (!taxGroupMap.has(taxRate)) {
-        taxGroupMap.set(taxRate, { ratePercent: taxRate, grossPaise: 0 });
-      }
-      const group = taxGroupMap.get(taxRate);
-      group.grossPaise += amount;
-    }
-  }
-
-  const discountPaise = Math.min(
-    subtotalPaise,
-    Math.max(
-      0,
-      Number(optDiscountPaise !== undefined ? optDiscountPaise : (config && config.discountPaise)) || 0
-    )
+  const { subtotalPaise, discountPaise, lineNetList } = allocateDiscountAcrossLinesPaise(
+    matchedLines,
+    requestedDiscount
   );
-  let afterDiscountPaise = Math.max(0, subtotalPaise - discountPaise);
+
+  let milliUnitSum = 0;
+  const taxGroupMap = new Map(); // ratePercent -> { ratePercent, taxablePaise, taxPaise }
+
+  matchedLines.forEach((line, idx) => {
+    const qtyBase = Number(line.quantityBase) || 0;
+    milliUnitSum += Math.round(qtyBase * 1000);
+
+    const netPaise = lineNetList[idx] ?? 0;
+    const taxRateRaw =
+      line.taxRatePercent !== undefined && line.taxRatePercent !== null
+        ? Number(line.taxRatePercent)
+        : line.tax && line.tax.taxRatePercent !== undefined
+          ? Number(line.tax.taxRatePercent)
+          : null;
+
+    if (taxRateRaw !== null && !isNaN(taxRateRaw) && taxRateRaw > 0) {
+      const taxablePaise = Math.round((netPaise * 100) / (100 + taxRateRaw));
+      const taxPaise = netPaise - taxablePaise;
+
+      const group = taxGroupMap.get(taxRateRaw) || {
+        ratePercent: taxRateRaw,
+        taxablePaise: 0,
+        taxPaise: 0,
+      };
+      group.taxablePaise += taxablePaise;
+      group.taxPaise += taxPaise;
+      taxGroupMap.set(taxRateRaw, group);
+    }
+  });
+
+  const afterDiscountPaise = Math.max(0, subtotalPaise - discountPaise);
   let roundOffPaise = 0;
   let totalPaise = afterDiscountPaise;
 
   const roundOffMode = (config && config.ROUND_OFF_MODE) || 'none';
   if (roundOffMode === 'nearest_rupee') {
-    // Round to the nearest 100 paise (nearest rupee) and keep the difference
     const roundedTarget = Math.round(afterDiscountPaise / 100) * 100;
     roundOffPaise = roundedTarget - afterDiscountPaise;
     totalPaise = roundedTarget;
   }
 
-  // Totals never go negative
   totalPaise = Math.max(0, totalPaise);
+  const unitCount = Math.round(milliUnitSum) / 1000;
+  const isInterState = Boolean(config && config.isInterState);
 
-  const unitCount = Math.round(unitCountRaw * 1000) / 1000;
-
-  // Compute taxBreakup with discount distributed proportionally across tax groups
   const taxBreakup = Array.from(taxGroupMap.values())
-    .map((group) => {
-      let effectiveGross = group.grossPaise;
-      if (subtotalPaise > 0 && discountPaise > 0) {
-        effectiveGross = Math.round((group.grossPaise * afterDiscountPaise) / subtotalPaise);
-      }
-      const taxablePaise = Math.round((effectiveGross * 100) / (100 + group.ratePercent));
-      const taxPaise = effectiveGross - taxablePaise;
-      return {
-        ratePercent: group.ratePercent,
-        taxablePaise,
-        taxPaise,
-      };
-    })
+    .map((group) => ({
+      ratePercent: group.ratePercent,
+      taxablePaise: group.taxablePaise,
+      taxPaise: group.taxPaise,
+      ...splitGstTaxPaise(group.taxPaise, isInterState),
+    }))
     .sort((a, b) => a.ratePercent - b.ratePercent);
 
   return {
@@ -107,7 +172,7 @@ export function computeTotals(lines = [], config = {}, optDiscountPaise) {
     discountPaise,
     roundOffPaise,
     totalPaise,
-    itemCount,
+    itemCount: matchedLines.length,
     unitCount,
     taxBreakup,
   };
@@ -123,57 +188,39 @@ export function computeTotals(lines = [], config = {}, optDiscountPaise) {
  * @param {number} [params.discountPercent] - Discount percentage (e.g. 5 or 10.5)
  * @returns {{ discountPaise: number, allocation: Array<{ lineId: string|null, discountPaise: number }> }}
  */
-export function computeDiscount({ lines = [], lineGrossPaise = 0, discountAmountPaise, discountPercent }) {
-  let gross = Number(lineGrossPaise) || 0;
-  if (!gross && Array.isArray(lines) && lines.length > 0) {
-    gross = lines
-      .filter((l) => l.status === 'matched')
-      .reduce((sum, l) => sum + (Number(l.amountPaise) || 0), 0);
+export function computeDiscount({
+  lines = [],
+  lineGrossPaise = 0,
+  discountAmountPaise,
+  discountPercent,
+}) {
+  const eligibleLines = (lines || []).filter((l) => l.status === 'matched');
+  let gross = Math.round(Number(lineGrossPaise) || 0);
+  if (!gross && eligibleLines.length > 0) {
+    gross = eligibleLines.reduce((sum, l) => sum + Math.round(Number(l.amountPaise) || 0), 0);
   }
 
   let discountPaise = 0;
   if (discountPercent !== undefined && discountPercent !== null) {
     const pct = Math.max(0, Math.min(100, Number(discountPercent)));
-    discountPaise = Math.round((gross * pct) / 100);
+    const bps = Math.round(pct * 100);
+    discountPaise = Math.round((gross * bps) / 10000);
   } else if (discountAmountPaise !== undefined && discountAmountPaise !== null) {
     discountPaise = Math.min(gross, Math.max(0, Math.round(Number(discountAmountPaise))));
   }
 
-  // Allocate proportionally across lines
-  const eligibleLines = (lines || []).filter((l) => l.status === 'matched');
-  const allocation = [];
+  const { discountPaise: resolvedDiscount, lineDiscountList } = allocateDiscountAcrossLinesPaise(
+    eligibleLines,
+    discountPaise
+  );
 
-  if (eligibleLines.length > 0 && gross > 0 && discountPaise > 0) {
-    let allocatedSum = 0;
-    for (let i = 0; i < eligibleLines.length; i++) {
-      const line = eligibleLines[i];
-      const lineGross = Number(line.amountPaise) || 0;
-      let lineDiscount = 0;
-
-      if (i === eligibleLines.length - 1) {
-        // Last line absorbs rounding correction so sum matches exactly
-        lineDiscount = Math.max(0, discountPaise - allocatedSum);
-      } else {
-        lineDiscount = Math.round((lineGross * discountPaise) / gross);
-        allocatedSum += lineDiscount;
-      }
-
-      allocation.push({
-        lineId: line.lineId ? line.lineId.toString() : (line._id ? line._id.toString() : null),
-        discountPaise: lineDiscount,
-      });
-    }
-  } else if (eligibleLines.length > 0) {
-    for (const line of eligibleLines) {
-      allocation.push({
-        lineId: line.lineId ? line.lineId.toString() : (line._id ? line._id.toString() : null),
-        discountPaise: 0,
-      });
-    }
-  }
+  const allocation = eligibleLines.map((line, i) => ({
+    lineId: line.lineId ? line.lineId.toString() : line._id ? line._id.toString() : null,
+    discountPaise: eligibleLines.length > 0 && gross > 0 && resolvedDiscount > 0 ? lineDiscountList[i] : 0,
+  }));
 
   return {
-    discountPaise,
+    discountPaise: resolvedDiscount,
     allocation,
   };
 }
@@ -194,7 +241,9 @@ export function buildLineSignature(draft) {
       const qty = String(l.quantity || 0);
       const unitType = String(l.unitType || '');
       const itemId = String(l.itemId?._id || l.itemId || '');
-      const sellingPricePaise = String(l.rateSnapshotPaise || l.sellingPricePaise || l.amountPaise || 0);
+      const sellingPricePaise = String(
+        l.rateSnapshotPaise || l.sellingPricePaise || l.amountPaise || 0
+      );
       return `${lineId}:${qty}:${unitType}:${itemId}:${sellingPricePaise}`;
     })
     .sort();
@@ -212,10 +261,14 @@ export function buildLineSignature(draft) {
  * @param {number} params.totalPaise - Current bill total in paise
  * @returns {object} { newOutstandingPaise, availableCreditAfterPaise, overLimit }
  */
-export function computeCreditImpact({ outstandingPaise = 0, creditLimitPaise = 0, totalPaise = 0 }) {
-  const currentOutstanding = Math.max(0, Number(outstandingPaise) || 0);
-  const creditLimit = Math.max(0, Number(creditLimitPaise) || 0);
-  const billTotal = Math.max(0, Number(totalPaise) || 0);
+export function computeCreditImpact({
+  outstandingPaise = 0,
+  creditLimitPaise = 0,
+  totalPaise = 0,
+}) {
+  const currentOutstanding = Math.max(0, Math.round(Number(outstandingPaise) || 0));
+  const creditLimit = Math.max(0, Math.round(Number(creditLimitPaise) || 0));
+  const billTotal = Math.max(0, Math.round(Number(totalPaise) || 0));
 
   const newOutstandingPaise = currentOutstanding + billTotal;
   const availableCreditAfterPaise = creditLimit - newOutstandingPaise;
@@ -230,7 +283,10 @@ export function computeCreditImpact({ outstandingPaise = 0, creditLimitPaise = 0
 
 export default {
   computeLineAmount,
+  splitGstTaxPaise,
+  allocateDiscountAcrossLinesPaise,
   computeTotals,
+  computeDiscount,
+  buildLineSignature,
   computeCreditImpact,
 };
-

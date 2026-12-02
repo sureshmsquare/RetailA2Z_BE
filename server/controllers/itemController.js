@@ -88,6 +88,7 @@ export const itemController = {
         actor: req.user?._id || req.user?.id || 'admin',
         itemId: req.params.id,
         price: req.body.price,
+        pricePaise: req.body.pricePaise ?? req.body.sellingPricePaise,
         effectiveFrom: req.body.effectiveFrom,
         reason: req.body.reason,
       });
