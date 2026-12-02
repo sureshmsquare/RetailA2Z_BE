@@ -4,6 +4,7 @@ import BillDraft from '../models/BillDraft.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
+import { paginateQuery } from '../utils/pagination.js';
 import { computeTotals, computeDiscount, buildLineSignature } from '../utils/billTotals.js';
 import { serializeDraftForRole } from '../utils/serializer.js';
 import { assertDraftAccess } from '../utils/draftAccess.js';
@@ -239,10 +240,6 @@ export const discountService = {
   async listDiscountApprovals({ storeId, query = {} }) {
     const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
 
-    const page = Math.max(1, parseInt(query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
     const filter = scopeToStore({}, storeObjectId);
     if (query.status && query.status !== 'all') {
       filter.status = query.status;
@@ -250,20 +247,19 @@ export const discountService = {
       filter.status = 'pending';
     }
 
-    const [requests, total] = await Promise.all([
-      DiscountRequest.find(filter)
-        .sort({ requestedAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .populate('requestedBy', 'name email role')
-        .populate('decidedBy', 'name email role')
-        .populate({
+    const { docs: requests, pagination } = await paginateQuery(DiscountRequest, filter, {
+      query,
+      sort: { requestedAt: -1 },
+      populate: [
+        { path: 'requestedBy', select: 'name email role' },
+        { path: 'decidedBy', select: 'name email role' },
+        {
           path: 'draftId',
           select: 'draftNumber createdBy billType customer customerId walkIn lines totalPaise version status discountStatus',
-        })
-        .lean(),
-      DiscountRequest.countDocuments(filter),
-    ]);
+        },
+      ],
+      lean: true,
+    });
 
     const data = requests.map((req) => {
       const d = req.draftId || {};
@@ -310,12 +306,7 @@ export const discountService = {
     return {
       success: true,
       data,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit) || 1,
-      },
+      pagination,
     };
   },
 

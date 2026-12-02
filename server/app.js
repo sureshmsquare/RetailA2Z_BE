@@ -16,6 +16,7 @@ import billingRoutes from './routes/billingRoutes.js';
 import salesRoutes from './routes/salesRoutes.js';
 import approvalsRoutes from './routes/approvalsRoutes.js';
 import collectionsRoutes from './routes/collectionsRoutes.js';
+import dashboardRoutes from './routes/dashboardRoutes.js';
 import reportsRoutes from './routes/reportsRoutes.js';
 import { authenticate, requireStoreAccess, scopeToStore } from './middleware/auth.js';
 import errorHandler from './middleware/errorHandler.js';
@@ -60,6 +61,7 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/sales', salesRoutes);
 app.use('/api/approvals', approvalsRoutes);
 app.use('/api/collections', collectionsRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/reports', reportsRoutes);
 
 // Store-scoped endpoint for testing store isolation & scopeToStore helper

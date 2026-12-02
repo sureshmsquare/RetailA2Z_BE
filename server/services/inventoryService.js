@@ -3,6 +3,7 @@ import Item from '../models/Item.js';
 import Store from '../models/Store.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
+import { paginateQuery } from '../utils/pagination.js';
 import stockService from './stockService.js';
 
 function escapeRegex(value) {
@@ -71,19 +72,12 @@ export const inventoryService = {
 
     const scopedQuery = scopeToStore(query, storeObjectId);
 
-    const page = Math.max(1, parseInt(pagination.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(pagination.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
-    const [items, total] = await Promise.all([
-      Item.find(scopedQuery)
-        .populate('categoryId', 'name')
-        .sort({ name: 1, createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      Item.countDocuments(scopedQuery),
-    ]);
+    const { docs: items, pagination: paginationMeta } = await paginateQuery(Item, scopedQuery, {
+      query: pagination,
+      sort: { name: 1, createdAt: -1 },
+      populate: { path: 'categoryId', select: 'name' },
+      lean: true,
+    });
 
     const formattedItems = items.map((item) => {
       const idStr = String(item._id);
@@ -122,10 +116,8 @@ export const inventoryService = {
         lowStockItems,
         outOfStockItems,
       },
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit) || 1,
+      ...paginationMeta,
+      pagination: paginationMeta,
     };
   },
 

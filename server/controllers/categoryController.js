@@ -12,14 +12,16 @@ export const categoryController = {
    */
   async listCategories(req, res, next) {
     try {
-      const categories = await categoryService.listCategories({
+      const result = await categoryService.listCategories({
         storeId: req.storeId,
         filters: req.query,
+        pagination: req.query,
       });
 
       return res.status(200).json({
         success: true,
-        data: categories,
+        data: result.categories,
+        pagination: result.pagination,
       });
     } catch (error) {
       next(error);

@@ -13,6 +13,8 @@ import auditService from './auditService.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
+import { paginateQuery } from '../utils/pagination.js';
+import { computeTotals, buildLineSignature } from '../utils/billTotals.js';
 import {
   allocateDiscountAcrossLinesPaise,
   computeTotals,
@@ -728,11 +730,6 @@ export async function getInvoiceById({ storeId, invoiceId, actor, userRole = 'ad
  */
 export async function listInvoices({ storeId, actor, userRole = 'admin', query = {} }) {
   const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
-
-  const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
-  const skip = (page - 1) * limit;
-
   const filter = scopeToStore({}, storeObjectId);
 
   if (query.billType) {
@@ -758,13 +755,12 @@ export async function listInvoices({ storeId, actor, userRole = 'admin', query =
     ];
   }
 
-  const [invoices, total, store] = await Promise.all([
-    Invoice.find(filter)
-      .sort({ postingDate: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-    Invoice.countDocuments(filter),
+  const [{ docs: invoices, pagination }, store] = await Promise.all([
+    paginateQuery(Invoice, filter, {
+      query,
+      sort: { postingDate: -1, createdAt: -1 },
+      lean: true,
+    }),
     Store.findById(storeObjectId).select('timezone').lean(),
   ]);
 
@@ -772,12 +768,7 @@ export async function listInvoices({ storeId, actor, userRole = 'admin', query =
 
   return {
     data: invoices.map((inv) => formatInvoiceForResponse(inv, userRole, storeTimezone)),
-    pagination: {
-      page,
-      limit,
-      total,
-      totalPages: Math.ceil(total / limit) || 1,
-    },
+    pagination,
   };
 }
 

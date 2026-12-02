@@ -11,6 +11,7 @@ import auditService from './auditService.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
+import { paginateQuery } from '../utils/pagination.js';
 import { computeLineAmount, computePurchaseTotal } from '../utils/purchaseTotals.js';
 
 function escapeRegex(value) {
@@ -1030,28 +1031,22 @@ export const purchaseService = {
 
     const scopedQuery = scopeToStore(query, storeId);
 
-    const page = Math.max(1, parseInt(pagination.page || filters.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(pagination.limit || filters.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
-    const [purchases, total] = await Promise.all([
-      Purchase.find(scopedQuery)
-        .populate('supplierId', 'name contactPerson mobile address gstin')
-        .sort({ receivedDate: -1, createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .session(session || null),
-      Purchase.countDocuments(scopedQuery).session(session || null),
-    ]);
+    const { docs: purchases, pagination: paginationMeta } = await paginateQuery(Purchase, scopedQuery, {
+      query: {
+        page: pagination.page ?? filters.page,
+        limit: pagination.limit ?? filters.limit,
+      },
+      sort: { receivedDate: -1, createdAt: -1 },
+      populate: { path: 'supplierId', select: 'name contactPerson mobile address gstin' },
+      session,
+    });
 
     const formatted = purchases.map((p) => formatPurchase(p));
 
     return {
       purchases: formatted,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit) || 1,
+      ...paginationMeta,
+      pagination: paginationMeta,
     };
   },
 
