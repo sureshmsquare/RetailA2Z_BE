@@ -691,6 +691,7 @@ export const billingService = {
           quantityBase,
           rateSnapshotPaise: item.sellingPricePaise,
           amountPaise,
+          taxRatePercent: Number(item.tax?.taxRatePercent) || 0,
           unclearReason: null,
           inputText: entry.inputText,
           sourceKind: 'typed',
@@ -818,6 +819,7 @@ export const billingService = {
         quantityBase,
         rateSnapshotPaise: item.sellingPricePaise,
         amountPaise,
+        taxRatePercent: Number(item.tax?.taxRatePercent) || 0,
         unclearReason: null,
         inputText: '',
         sourceKind: 'search',
@@ -903,6 +905,7 @@ export const billingService = {
       line.unitLabel = item.sellingUnit || 'PCS';
       line.unitsPerPack = item.unitsPerPack || 1;
       line.rateSnapshotPaise = item.sellingPricePaise;
+      line.taxRatePercent = Number(item.tax?.taxRatePercent) || 0;
       line.status = 'matched';
       line.unclearReason = null;
       line.suggestions = [];
@@ -1158,6 +1161,7 @@ export const billingService = {
             line.rateSnapshotPaise = currentItem.sellingPricePaise;
             line.amountPaise = computeLineAmount(line.quantityBase, currentItem.sellingPricePaise);
           }
+          line.taxRatePercent = Number(currentItem.tax?.taxRatePercent) || 0;
         }
       }
     }

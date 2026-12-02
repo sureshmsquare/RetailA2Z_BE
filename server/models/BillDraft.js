@@ -89,6 +89,10 @@ const draftLineSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    taxRatePercent: {
+      type: Number,
+      default: 0,
+    },
     unclearReason: {
       type: String,
       enum: [
