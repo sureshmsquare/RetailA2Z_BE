@@ -13,7 +13,12 @@ import auditService from './auditService.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
-import { computeTotals, buildLineSignature } from '../utils/billTotals.js';
+import {
+  allocateDiscountAcrossLinesPaise,
+  computeTotals,
+  buildLineSignature,
+  splitGstTaxPaise,
+} from '../utils/billTotals.js';
 import { addDaysInStoreTz } from '../utils/storeDate.js';
 
 /**
@@ -121,10 +126,10 @@ export async function postDraftBill({
   const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
   const draftObjectId = new mongoose.Types.ObjectId(String(draftId));
 
-  // 1. Fetch draft scoped to store and store timezone
+  // 1. Fetch draft scoped to store and store details (timezone + gstin for intra/inter-state GST)
   const [draft, store] = await Promise.all([
     BillDraft.findOne(scopeToStore({ _id: draftObjectId }, storeObjectId)),
-    Store.findById(storeObjectId).select('timezone').lean(),
+    Store.findById(storeObjectId).select('timezone gstin address').lean(),
   ]);
   const storeTimezone = store?.timezone || 'Asia/Kolkata';
 
@@ -210,8 +215,9 @@ export async function postDraftBill({
   const totalRequestedByItem = new Map();
   for (const line of matchedLines) {
     const idStr = line.itemId.toString();
-    const current = totalRequestedByItem.get(idStr) || 0;
-    totalRequestedByItem.set(idStr, current + (Number(line.quantityBase) || 0));
+    const prevMilli = Math.round((totalRequestedByItem.get(idStr) || 0) * 1000);
+    const addMilli = Math.round((Number(line.quantityBase) || 0) * 1000);
+    totalRequestedByItem.set(idStr, (prevMilli + addMilli) / 1000);
   }
 
   for (const [idStr, reqQty] of totalRequestedByItem.entries()) {
@@ -251,7 +257,16 @@ export async function postDraftBill({
   }
 
   // 6. Payment & Settlement breakdown calculation
-  const totalPaise = Number(draft.totalPaise) || 0;
+  const effectiveDraftDiscountPaise =
+    draft.discountStatus === 'approved'
+      ? Math.max(0, Math.round(Number(draft.discountPaise) || 0))
+      : 0;
+  const prePostTotals = computeTotals(
+    matchedLines,
+    valContext.config,
+    effectiveDraftDiscountPaise
+  );
+  const totalPaise = prePostTotals?.totalPaise ?? (Number(draft.totalPaise) || 0);
   const requestedMode = String(paymentDetails.mode || (isCreditBill ? 'CREDIT' : 'CASH')).toUpperCase();
 
   let amountReceivedPaise = 0;
@@ -367,17 +382,103 @@ export async function postDraftBill({
 
     const invoiceNumber = await generateUniqueInvoiceNumber(storeObjectId, session);
 
-    // Build line item snapshots
-    const invoiceLines = matchedLines.map((line) => {
-      const amountPaise = Number(line.amountPaise) || 0;
-      const taxRate = Number(line.taxRatePercent) || 0;
-      let taxablePaise = amountPaise;
+    // Ensure Item map contains purchasePricePaise/tax metadata even if buildValidationContext was partially mocked
+    const itemsMap =
+      valContext.itemsMap instanceof Map ? new Map(valContext.itemsMap) : new Map();
+    const missingItemIds = matchedLines
+      .map((l) => (l.itemId ? String(l.itemId) : null))
+      .filter((idStr) => idStr && !itemsMap.has(idStr) && mongoose.Types.ObjectId.isValid(idStr));
+
+    if (missingItemIds.length > 0) {
+      const missingItems = await Item.find(
+        scopeToStore(
+          { _id: { $in: missingItemIds.map((id) => new mongoose.Types.ObjectId(id)) } },
+          storeObjectId
+        )
+      )
+        .select('purchasePrice purchasePricePaise tax')
+        .session(session || null)
+        .lean();
+      for (const it of missingItems) {
+        itemsMap.set(String(it._id), it);
+      }
+    }
+
+    const storeStateCode = /^\d{2}/.test(String(store?.gstin || '').trim())
+      ? String(store.gstin).trim().slice(0, 2)
+      : '';
+    const custStateCode = /^\d{2}/.test(String(customerDoc?.gstNumber || '').trim())
+      ? String(customerDoc.gstNumber).trim().slice(0, 2)
+      : '';
+    const isInterState = Boolean(
+      storeStateCode && custStateCode && storeStateCode !== custStateCode
+    );
+
+    // Enrich matched lines with tax rate, HSN, and purchase cost snapshot
+    const enrichedMatchedLines = matchedLines.map((line) => {
+      const item = line.itemId ? itemsMap.get(String(line.itemId)) : null;
+      const taxRate =
+        line.taxRatePercent !== undefined &&
+        line.taxRatePercent !== null &&
+        Number(line.taxRatePercent) > 0
+          ? Number(line.taxRatePercent)
+          : Number(item?.tax?.taxRatePercent ?? line.taxRatePercent ?? 0) || 0;
+
+      const rawPurchasePaise =
+        item?.purchasePricePaise != null && Number.isFinite(Number(item.purchasePricePaise))
+          ? Math.round(Number(item.purchasePricePaise))
+          : null;
+      const rawPurchaseRupees =
+        item?.purchasePrice != null && Number.isFinite(Number(item.purchasePrice))
+          ? Math.round(Number(item.purchasePrice) * 100)
+          : null;
+      // Preserve null when cost is unset or 0 so subsequent Item Master cost updates can backstop COGS in reports
+      const costPricePaise =
+        rawPurchasePaise !== null && rawPurchasePaise > 0
+          ? rawPurchasePaise
+          : rawPurchaseRupees !== null && rawPurchaseRupees > 0
+            ? rawPurchaseRupees
+            : null;
+
+      return {
+        line,
+        item,
+        taxRate,
+        costPricePaise,
+        hsnCode: String(item?.tax?.hsnCode || '').trim(),
+      };
+    });
+
+    const effectiveDiscountPaise =
+      txDraft.discountStatus === 'approved'
+        ? Math.max(0, Math.round(Number(txDraft.discountPaise) || 0))
+        : 0;
+
+    const linesForTotals = enrichedMatchedLines.map((e) => ({
+      ...(e.line.toObject ? e.line.toObject() : e.line),
+      taxRatePercent: e.taxRate,
+    }));
+
+    const { lineNetList } = allocateDiscountAcrossLinesPaise(
+      linesForTotals,
+      effectiveDiscountPaise
+    );
+
+    // Build line item snapshots (with exact post-discount tax split and frozen costPricePaise)
+    const invoiceLines = enrichedMatchedLines.map((entry, idx) => {
+      const { line, taxRate, costPricePaise, hsnCode } = entry;
+      const amountPaise = Math.max(0, Math.round(Number(line.amountPaise) || 0));
+      const netPaise = lineNetList[idx] ?? amountPaise;
+
+      let taxablePaise = netPaise;
       let taxPaise = 0;
 
       if (taxRate > 0) {
-        taxablePaise = Math.round((amountPaise * 100) / (100 + taxRate));
-        taxPaise = amountPaise - taxablePaise;
+        taxablePaise = Math.round((netPaise * 100) / (100 + taxRate));
+        taxPaise = netPaise - taxablePaise;
       }
+
+      const taxSplit = splitGstTaxPaise(taxPaise, isInterState);
 
       return {
         lineId: line.lineId || new mongoose.Types.ObjectId(),
@@ -390,31 +491,66 @@ export async function postDraftBill({
         unitsPerPack: Number(line.unitsPerPack) || 1,
         quantity: Number(line.quantity),
         quantityBase: Number(line.quantityBase),
-        rateSnapshotPaise: Number(line.rateSnapshotPaise) || 0,
+        rateSnapshotPaise: Math.round(Number(line.rateSnapshotPaise) || 0),
         amountPaise,
+        costPricePaise,
+        hsnCode,
         taxRatePercent: taxRate,
         taxablePaise,
         taxPaise,
+        cgstPaise: taxSplit.cgstPaise,
+        sgstPaise: taxSplit.sgstPaise,
+        igstPaise: taxSplit.igstPaise,
       };
     });
 
-    const computedTotals = computeTotals(draft.lines, valContext.config);
+    const computedTotals = computeTotals(
+      linesForTotals,
+      { ...(valContext.config || {}), isInterState },
+      effectiveDiscountPaise
+    );
+
+    // Build taxBreakup directly from invoiceLines so header & line sums always agree
+    const breakupByRate = new Map();
+    for (const invLine of invoiceLines) {
+      if (!(invLine.taxRatePercent > 0)) continue;
+      const existing = breakupByRate.get(invLine.taxRatePercent) || {
+        ratePercent: invLine.taxRatePercent,
+        taxablePaise: 0,
+        taxPaise: 0,
+        cgstPaise: 0,
+        sgstPaise: 0,
+        igstPaise: 0,
+      };
+      existing.taxablePaise += invLine.taxablePaise;
+      existing.taxPaise += invLine.taxPaise;
+      existing.cgstPaise += invLine.cgstPaise;
+      existing.sgstPaise += invLine.sgstPaise;
+      existing.igstPaise += invLine.igstPaise;
+      breakupByRate.set(invLine.taxRatePercent, existing);
+    }
+
+    const subtotalPaise =
+      computedTotals?.subtotalPaise ??
+      invoiceLines.reduce((acc, l) => acc + l.amountPaise, 0);
+    const discountPaise = computedTotals?.discountPaise ?? effectiveDiscountPaise;
+    const roundOffPaise = computedTotals?.roundOffPaise ?? 0;
+    const snapshotTotalPaise =
+      computedTotals?.totalPaise ?? Math.max(0, subtotalPaise - discountPaise + roundOffPaise);
 
     // Build totals snapshot
     const totalsSnapshot = {
-      subtotalPaise: computedTotals?.subtotalPaise || totalPaise,
-      discountPaise: computedTotals?.discountPaise || 0,
-      roundOffPaise: computedTotals?.roundOffPaise || 0,
-      totalPaise,
+      subtotalPaise,
+      discountPaise,
+      roundOffPaise,
+      totalPaise: snapshotTotalPaise,
       itemCount: invoiceLines.length,
-      unitCount: computedTotals?.unitCount || invoiceLines.reduce((acc, l) => acc + l.quantityBase, 0),
-      taxBreakup: (computedTotals?.taxBreakup || []).map((tb) => ({
-        ratePercent: tb.ratePercent,
-        taxablePaise: tb.taxablePaise,
-        taxPaise: tb.taxPaise,
-        cgstPaise: Math.round(tb.taxPaise / 2),
-        sgstPaise: tb.taxPaise - Math.round(tb.taxPaise / 2),
-      })),
+      unitCount:
+        computedTotals?.unitCount ??
+        Math.round(
+          invoiceLines.reduce((acc, l) => acc + Math.round((Number(l.quantityBase) || 0) * 1000), 0)
+        ) / 1000,
+      taxBreakup: [...breakupByRate.values()].sort((a, b) => a.ratePercent - b.ratePercent),
     };
 
     // Build customer/walkIn snapshot

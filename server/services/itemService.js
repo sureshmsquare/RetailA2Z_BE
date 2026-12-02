@@ -14,6 +14,28 @@ import stockService from './stockService.js';
 const MAX_CODE_GEN_ATTEMPTS = 20;
 
 /**
+ * Resolves synchronized integer purchasePricePaise and purchasePrice (rupees).
+ */
+function resolvePurchasePriceFields({ purchasePricePaise, purchasePrice }) {
+  if (purchasePricePaise !== null && purchasePricePaise !== undefined && purchasePricePaise !== '') {
+    const p = Number(purchasePricePaise);
+    if (!Number.isFinite(p) || p < 0) {
+      throw new AppError('Purchase price must be a non-negative number', 400);
+    }
+    const intPaise = Math.round(p);
+    return { purchasePricePaise: intPaise, purchasePrice: toRupees(intPaise) };
+  }
+  if (purchasePrice !== null && purchasePrice !== undefined && purchasePrice !== '') {
+    const intPaise = toPaise(purchasePrice);
+    if (intPaise === null || intPaise < 0) {
+      throw new AppError('Purchase price must be a non-negative number', 400);
+    }
+    return { purchasePricePaise: intPaise, purchasePrice: toRupees(intPaise) };
+  }
+  return null;
+}
+
+/**
  * Formats a numeric sequence into an 8-digit zero-padded string (e.g. "10000001").
  */
 function formatItemCodeSeq(seq) {
@@ -245,8 +267,12 @@ export const itemService = {
       unitsPerPack = 1,
       reorderPoint = 0,
       mrp = null,
+      mrpPaise: rawMrpPaise = null,
       mrpSource = {},
       sellingPrice = null,
+      sellingPricePaise: rawSellingPricePaise = null,
+      purchasePrice = null,
+      purchasePricePaise = null,
       tax = {},
     } = itemData;
 
@@ -274,8 +300,37 @@ export const itemService = {
     // Validate brandId if provided (must exist, belong to same store, and be active)
     const resolvedBrand = await resolveActiveBrand({ storeId, brandId, session });
 
-    const mrpPaise = toPaise(mrp);
-    const sellingPricePaise = toPaise(sellingPrice);
+    const mrpPaise =
+      rawMrpPaise !== null && rawMrpPaise !== undefined && rawMrpPaise !== ''
+        ? Math.round(Number(rawMrpPaise))
+        : toPaise(mrp);
+    const sellingPricePaise =
+      rawSellingPricePaise !== null &&
+      rawSellingPricePaise !== undefined &&
+      rawSellingPricePaise !== ''
+        ? Math.round(Number(rawSellingPricePaise))
+        : toPaise(sellingPrice);
+    if (mrpPaise !== null && (!Number.isFinite(mrpPaise) || mrpPaise < 0)) {
+      throw new AppError('MRP must be a non-negative number', 400);
+    }
+    if (
+      sellingPricePaise !== null &&
+      (!Number.isFinite(sellingPricePaise) || sellingPricePaise < 0)
+    ) {
+      throw new AppError('Selling price must be a non-negative number', 400);
+    }
+    if (
+      mrpPaise !== null &&
+      mrpPaise > 0 &&
+      sellingPricePaise !== null &&
+      sellingPricePaise > mrpPaise
+    ) {
+      throw new AppError('Selling price cannot exceed MRP.', 400);
+    }
+
+    const resolvedPurchase = resolvePurchasePriceFields({ purchasePricePaise, purchasePrice });
+    const resolvedPurchasePaise = resolvedPurchase ? resolvedPurchase.purchasePricePaise : null;
+    const resolvedPurchaseRupees = resolvedPurchase ? resolvedPurchase.purchasePrice : null;
 
     const buildItemDoc = (code, codeSource) =>
       new Item({
@@ -299,6 +354,8 @@ export const itemService = {
           sourceDate: mrpSource.sourceDate ? new Date(mrpSource.sourceDate) : null,
         },
         sellingPricePaise,
+        purchasePrice: resolvedPurchaseRupees,
+        purchasePricePaise: resolvedPurchasePaise,
         tax: {
           hsnCode: tax.hsnCode || '',
           taxRatePercent: Number(tax.taxRatePercent) || 0,
@@ -478,6 +535,23 @@ export const itemService = {
       }
     }
 
+    if (
+      updateData.purchasePricePaise !== undefined ||
+      updateData.purchasePrice !== undefined
+    ) {
+      const updatedPurchase = resolvePurchasePriceFields({
+        purchasePricePaise: updateData.purchasePricePaise,
+        purchasePrice: updateData.purchasePrice,
+      });
+      if (updatedPurchase) {
+        item.purchasePricePaise = updatedPurchase.purchasePricePaise;
+        item.purchasePrice = updatedPurchase.purchasePrice;
+      } else {
+        item.purchasePricePaise = null;
+        item.purchasePrice = null;
+      }
+    }
+
     item.updatedBy = actor;
     await item.save({ session: session || undefined });
 
@@ -504,15 +578,27 @@ export const itemService = {
    * Records PriceHistory and AuditLog.
    * MRP never automatically becomes selling price.
    */
-  async setSellingPrice({ storeId, actor, itemId, price, effectiveFrom, reason, session = null }) {
+  async setSellingPrice({ storeId, actor, itemId, price, pricePaise, effectiveFrom, reason, session = null }) {
     const item = await Item.findOne(scopeToStore({ _id: itemId }, storeId)).session(session || null);
     if (!item) {
       throw new AppError('Item not found in this store', 404);
     }
 
-    const newPricePaise = toPaise(price);
-    if (newPricePaise === null || newPricePaise < 0) {
+    const newPricePaise =
+      pricePaise !== null && pricePaise !== undefined && pricePaise !== ''
+        ? Math.round(Number(pricePaise))
+        : toPaise(price);
+    if (newPricePaise === null || !Number.isFinite(newPricePaise) || newPricePaise < 0) {
       throw new AppError('Selling price must be a valid non-negative number', 400);
+    }
+
+    if (
+      item.mrpPaise !== null &&
+      item.mrpPaise !== undefined &&
+      item.mrpPaise > 0 &&
+      newPricePaise > item.mrpPaise
+    ) {
+      throw new AppError('Selling price cannot exceed MRP.', 400);
     }
 
     const oldPricePaise = item.sellingPricePaise;

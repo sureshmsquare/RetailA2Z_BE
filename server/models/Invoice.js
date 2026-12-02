@@ -63,6 +63,15 @@ const invoiceLineSchema = new mongoose.Schema(
       required: true,
       default: 0,
     },
+    costPricePaise: {
+      type: Number,
+      default: null,
+    },
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     taxRatePercent: {
       type: Number,
       default: 0,
@@ -72,6 +81,18 @@ const invoiceLineSchema = new mongoose.Schema(
       default: 0,
     },
     taxPaise: {
+      type: Number,
+      default: 0,
+    },
+    cgstPaise: {
+      type: Number,
+      default: 0,
+    },
+    sgstPaise: {
+      type: Number,
+      default: 0,
+    },
+    igstPaise: {
       type: Number,
       default: 0,
     },
@@ -157,6 +178,10 @@ const taxBreakupSchema = new mongoose.Schema(
       default: 0,
     },
     sgstPaise: {
+      type: Number,
+      default: 0,
+    },
+    igstPaise: {
       type: Number,
       default: 0,
     },
@@ -340,8 +365,10 @@ export function formatInvoiceForResponse(doc, userRole = 'admin', storeTimezone 
   const now = new Date();
   let isOverdue = false;
   let overdueDays = 0;
-  const balancePaise = Number(raw.payment?.balancePaise) ?? 0;
-  const isUnsettled = (raw.settlementStatus === 'unpaid' || raw.settlementStatus === 'part_paid') || balancePaise > 0;
+  const balancePaise = Math.max(0, Math.round(Number(raw.payment?.balancePaise) || 0));
+  const isUnsettled =
+    raw.status !== 'cancelled' &&
+    ((raw.settlementStatus === 'unpaid' || raw.settlementStatus === 'part_paid') || balancePaise > 0);
 
   if (raw.dueDate && isUnsettled && raw.settlementStatus !== 'settled') {
     const diff = daysBetweenInStoreTz(raw.dueDate, now, tz);
@@ -371,11 +398,20 @@ export function formatInvoiceForResponse(doc, userRole = 'admin', storeTimezone 
     if (isAdmin) {
       return {
         ...base,
+        hsnCode: line.hsnCode || '',
         rate: toRupees(line.rateSnapshotPaise),
         amount: toRupees(line.amountPaise),
+        costPricePaise:
+          line.costPricePaise !== undefined && line.costPricePaise !== null
+            ? line.costPricePaise
+            : null,
+        costPrice: toRupees(line.costPricePaise),
         taxRatePercent: line.taxRatePercent || 0,
         taxable: toRupees(line.taxablePaise),
         tax: toRupees(line.taxPaise),
+        cgst: toRupees(line.cgstPaise),
+        sgst: toRupees(line.sgstPaise),
+        igst: toRupees(line.igstPaise),
       };
     }
     return base;
@@ -398,6 +434,7 @@ export function formatInvoiceForResponse(doc, userRole = 'admin', storeTimezone 
       tax: toRupees(tb.taxPaise),
       cgst: toRupees(tb.cgstPaise),
       sgst: toRupees(tb.sgstPaise),
+      igst: toRupees(tb.igstPaise),
     }));
   }
 
