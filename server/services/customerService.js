@@ -14,6 +14,7 @@ import Counter, {
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise } from '../utils/money.js';
+import { parsePagination, buildPaginationMeta, paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
 
 function escapeRegex(value) {
@@ -318,14 +319,12 @@ export const customerService = {
     const overdueOnlyFilter =
       filters.overdue_only !== undefined ? filters.overdue_only : filters.overdueOnly;
     if (overdueOnlyFilter !== undefined && String(overdueOnlyFilter) === 'true') {
-      const page = Math.max(1, parseInt(pagination.page, 10) || 1);
-      const limit = Math.min(100, Math.max(1, parseInt(pagination.limit, 10) || 20));
+      const { page, limit } = parsePagination(pagination, { defaultLimit: 20, maxLimit: 100 });
+      const paginationMeta = buildPaginationMeta({ page, limit, total: 0 });
       return {
         customers: [],
-        total: 0,
-        page,
-        limit,
-        totalPages: 0,
+        ...paginationMeta,
+        pagination: paginationMeta,
       };
     }
 
@@ -336,29 +335,21 @@ export const customerService = {
     const sortOrder = String(filters.sortOrder || filters.order || 'desc').toLowerCase() === 'asc' ? 1 : -1;
     const sort = { [sortField]: sortOrder };
 
-    // Pagination
-    const page = Math.max(1, parseInt(pagination.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(pagination.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
-    const [customers, total] = await Promise.all([
-      Customer.find(scopedQuery)
-        .sort(sort)
-        .skip(skip)
-        .limit(limit)
-        .lean()
-        .session(session || null),
-      Customer.countDocuments(scopedQuery).session(session || null),
-    ]);
+    const { docs: customers, pagination: paginationMeta } = await paginateQuery(Customer, scopedQuery, {
+      query: pagination,
+      defaultLimit: 20,
+      maxLimit: 100,
+      sort,
+      lean: true,
+      session,
+    });
 
     const formattedCustomers = customers.map((c) => formatCustomerForResponse(c));
 
     return {
       customers: formattedCustomers,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit) || 0,
+      ...paginationMeta,
+      pagination: paginationMeta,
     };
   },
 

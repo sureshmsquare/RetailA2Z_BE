@@ -6,6 +6,7 @@ import Store from '../models/Store.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
+import { paginateArray } from '../utils/pagination.js';
 import { daysBetweenInStoreTz } from '../utils/storeDate.js';
 import { generateUniqueReceiptNumber } from './salesService.js';
 import auditService from './auditService.js';
@@ -155,12 +156,11 @@ export async function listCollectionCustomers({ storeId, query = {} }) {
     return (a.name || '').localeCompare(b.name || '');
   });
 
-  const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
-  const total = filtered.length;
-  const totalPages = Math.ceil(total / limit) || 1;
-  const skip = (page - 1) * limit;
-  const paginatedRows = filtered.slice(skip, skip + limit).map((row) => ({
+  const { data: slicedRows, pagination } = paginateArray(filtered, query, {
+    defaultLimit: 20,
+    maxLimit: 100,
+  });
+  const paginatedRows = slicedRows.map((row) => ({
     customerId: row.customerId,
     name: row.name,
     mobile: row.mobile,
@@ -181,12 +181,7 @@ export async function listCollectionCustomers({ storeId, query = {} }) {
       customersWithOverdueCount,
       totalCustomersCount: allRows.length,
     },
-    pagination: {
-      page,
-      limit,
-      total,
-      totalPages,
-    },
+    pagination,
   };
 }
 

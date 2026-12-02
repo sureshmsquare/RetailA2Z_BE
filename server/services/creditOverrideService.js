@@ -8,6 +8,7 @@ import { getCreditProfile } from './customerCreditAdapter.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
+import { paginateQuery } from '../utils/pagination.js';
 import { buildLineSignature, computeCreditImpact } from '../utils/billTotals.js';
 import { serializeDraftForRole } from '../utils/serializer.js';
 import { assertDraftAccess } from '../utils/draftAccess.js';
@@ -266,10 +267,6 @@ export const creditOverrideService = {
   async listCreditOverrides({ storeId, query = {} }) {
     const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
 
-    const page = Math.max(1, parseInt(query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
     const filter = scopeToStore({}, storeObjectId);
     if (query.status && query.status !== 'all') {
       filter.status = query.status;
@@ -277,21 +274,20 @@ export const creditOverrideService = {
       filter.status = 'pending';
     }
 
-    const [requests, total] = await Promise.all([
-      CreditOverrideRequest.find(filter)
-        .sort({ requestedAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .populate('requestedBy', 'name email role')
-        .populate('decidedBy', 'name email role')
-        .populate('customerId', 'customerCode name mobile creditLimitPaise')
-        .populate({
+    const { docs: requests, pagination } = await paginateQuery(CreditOverrideRequest, filter, {
+      query,
+      sort: { requestedAt: -1 },
+      populate: [
+        { path: 'requestedBy', select: 'name email role' },
+        { path: 'decidedBy', select: 'name email role' },
+        { path: 'customerId', select: 'customerCode name mobile creditLimitPaise' },
+        {
           path: 'draftId',
           select: 'draftNumber createdBy billType customer customerId walkIn lines totalPaise version status creditOverrideStatus',
-        })
-        .lean(),
-      CreditOverrideRequest.countDocuments(filter),
-    ]);
+        },
+      ],
+      lean: true,
+    });
 
     const data = requests.map((req) => {
       const d = req.draftId || {};
@@ -345,12 +341,7 @@ export const creditOverrideService = {
     return {
       success: true,
       data,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit) || 1,
-      },
+      pagination,
     };
   },
 

@@ -4,6 +4,7 @@ import Purchase from '../models/Purchase.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
+import { paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
 
 function escapeRegex(value) {
@@ -466,18 +467,14 @@ export const supplierService = {
 
     const scopedQuery = scopeToStore(query, storeId);
 
-    const page = Math.max(1, parseInt(pagination.page || filters.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(pagination.limit || filters.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
-    const [suppliers, total] = await Promise.all([
-      Supplier.find(scopedQuery)
-        .sort({ name: 1 })
-        .skip(skip)
-        .limit(limit)
-        .session(session || null),
-      Supplier.countDocuments(scopedQuery).session(session || null),
-    ]);
+    const { docs: suppliers, pagination: paginationMeta } = await paginateQuery(Supplier, scopedQuery, {
+      query: {
+        page: pagination.page ?? filters.page,
+        limit: pagination.limit ?? filters.limit,
+      },
+      sort: { name: 1 },
+      session,
+    });
 
     const formatted = await Promise.all(
       suppliers.map(async (s) => {
@@ -488,10 +485,8 @@ export const supplierService = {
 
     return {
       suppliers: formatted,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit) || 1,
+      ...paginationMeta,
+      pagination: paginationMeta,
     };
   },
 

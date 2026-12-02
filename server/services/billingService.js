@@ -8,6 +8,7 @@ import Counter from '../models/Counter.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
+import { paginateQuery } from '../utils/pagination.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { computeLineAmount, computeTotals } from '../utils/billTotals.js';
 import { parseEntryText } from './billEntryParser.js';
@@ -1272,22 +1273,16 @@ export const billingService = {
       ];
     }
 
-    // Pagination (local fallback)
-    // TODO: Switch to shared pagination helper when available
-    const page = Math.max(1, parseInt(query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
-
-    const total = await BillDraft.countDocuments(filter).session(session || null);
-    const totalPages = Math.max(1, Math.ceil(total / limit));
-
-    const drafts = await BillDraft.find(filter)
-      .sort({ updatedAt: -1, _id: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .populate('customerId', 'name customerCode mobile')
-      .populate('ownerId', 'name')
-      .session(session || null)
-      .lean();
+    const { docs: drafts, pagination } = await paginateQuery(BillDraft, filter, {
+      query,
+      sort: { updatedAt: -1, _id: -1 },
+      populate: [
+        { path: 'customerId', select: 'name customerCode mobile' },
+        { path: 'ownerId', select: 'name' },
+      ],
+      lean: true,
+      session,
+    });
 
     const rows = drafts.map((d) => {
       let customerObj = null;
@@ -1346,14 +1341,7 @@ export const billingService = {
     return {
       success: true,
       data: rows,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages,
-        hasNext: page < totalPages,
-        hasPrev: page > 1,
-      },
+      pagination,
     };
   },
 

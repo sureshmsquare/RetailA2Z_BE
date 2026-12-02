@@ -8,6 +8,7 @@ import StockMovement from '../models/StockMovement.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
+import { paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
 import stockService from './stockService.js';
 
@@ -643,32 +644,26 @@ export const itemService = {
 
     const scopedQuery = scopeToStore(query, storeId);
 
-    const page = Math.max(1, parseInt(pagination.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(pagination.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
-    const [items, total] = await Promise.all([
-      Item.find(scopedQuery)
-        .populate('categoryId', 'name')
-        .populate('brandId', 'name')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .session(session || null),
-      Item.countDocuments(scopedQuery).session(session || null),
-    ]);
+    const { docs: items, pagination: paginationMeta } = await paginateQuery(Item, scopedQuery, {
+      query: pagination,
+      defaultLimit: 20,
+      maxLimit: 100,
+      sort: { createdAt: -1 },
+      populate: [
+        { path: 'categoryId', select: 'name' },
+        { path: 'brandId', select: 'name' },
+      ],
+      session,
+    });
 
     const itemIds = items.map((i) => i._id);
     const stockMap = await stockService.getStockBalances(storeId, itemIds, session);
-
     const formatted = items.map((item) => formatItemForResponse(item, stockMap[String(item._id)] || 0));
 
     return {
       items: formatted,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit) || 1,
+      ...paginationMeta,
+      pagination: paginationMeta,
     };
   },
 
@@ -705,32 +700,26 @@ export const itemService = {
 
     const scopedQuery = scopeToStore(query, storeId);
 
-    const page = Math.max(1, parseInt(pagination.page, 10) || 1);
-    const limit = Math.min(20, Math.max(1, parseInt(pagination.limit, 10) || 20));
-    const skip = (page - 1) * limit;
-
-    const [items, total] = await Promise.all([
-      Item.find(scopedQuery)
-        .populate('categoryId', 'name')
-        .populate('brandId', 'name')
-        .sort({ name: 1 })
-        .skip(skip)
-        .limit(limit)
-        .session(session || null),
-      Item.countDocuments(scopedQuery).session(session || null),
-    ]);
+    const { docs: items, pagination: paginationMeta } = await paginateQuery(Item, scopedQuery, {
+      query: pagination,
+      defaultLimit: 20,
+      maxLimit: 20,
+      sort: { name: 1 },
+      populate: [
+        { path: 'categoryId', select: 'name' },
+        { path: 'brandId', select: 'name' },
+      ],
+      session,
+    });
 
     const itemIds = items.map((i) => i._id);
     const stockMap = await stockService.getStockBalances(storeId, itemIds, session);
-
     const formatted = items.map((item) => formatItemForResponse(item, stockMap[String(item._id)] || 0));
 
     return {
       items: formatted,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit) || 1,
+      ...paginationMeta,
+      pagination: paginationMeta,
     };
   },
 

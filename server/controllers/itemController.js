@@ -168,12 +168,7 @@ export const itemController = {
       return res.status(200).json({
         success: true,
         data: serializedItems,
-        pagination: {
-          total: result.total,
-          page: result.page,
-          limit: result.limit,
-          totalPages: result.totalPages,
-        },
+        pagination: result.pagination,
       });
     } catch (error) {
       next(error);
@@ -200,12 +195,7 @@ export const itemController = {
       return res.status(200).json({
         success: true,
         data: serializedItems,
-        pagination: {
-          total: result.total,
-          page: result.page,
-          limit: result.limit,
-          totalPages: result.totalPages,
-        },
+        pagination: result.pagination,
       });
     } catch (error) {
       next(error);

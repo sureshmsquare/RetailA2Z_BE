@@ -22,12 +22,7 @@ export const inventoryController = {
         data: result.items,
         lowStockAlert: result.lowStockAlert,
         summary: result.summary,
-        pagination: {
-          total: result.total,
-          page: result.page,
-          limit: result.limit,
-          totalPages: result.totalPages,
-        },
+        pagination: result.pagination,
       });
     } catch (error) {
       next(error);

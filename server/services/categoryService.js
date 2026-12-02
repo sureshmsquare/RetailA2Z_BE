@@ -3,6 +3,7 @@ import Category, { normalizeCategoryName } from '../models/Category.js';
 import Item from '../models/Item.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
+import { paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
 
 function escapeRegex(value) {
@@ -188,7 +189,10 @@ export const categoryService = {
   /**
    * Lists all categories for admin with itemCount per category, search, and status filter.
    */
-  async listCategories({ storeId, filters = {}, session = null }) {
+  /**
+   * Lists categories for a store with itemCount, optional status filter, search, and pagination.
+   */
+  async listCategories({ storeId, filters = {}, pagination = {}, session = null }) {
     const query = {};
 
     // Status filter: 'active', 'inactive', or 'all'
@@ -211,8 +215,15 @@ export const categoryService = {
     const scopedQuery = scopeToStore(query, storeId);
     const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
 
-    const [categories, itemCounts] = await Promise.all([
-      Category.find(scopedQuery).sort({ name: 1 }).session(session || null),
+    const [{ docs: categories, pagination: paginationMeta }, itemCounts] = await Promise.all([
+      paginateQuery(Category, scopedQuery, {
+        query: {
+          page: pagination.page ?? filters.page,
+          limit: pagination.limit ?? filters.limit,
+        },
+        sort: { name: 1 },
+        session,
+      }),
       Item.aggregate([
         {
           $match: {
@@ -234,7 +245,15 @@ export const categoryService = {
       countMap.set(String(row._id), row.count);
     }
 
-    return categories.map((cat) => formatCategory(cat, countMap.get(String(cat._id)) || 0));
+    const formattedCategories = categories.map((cat) =>
+      formatCategory(cat, countMap.get(String(cat._id)) || 0)
+    );
+
+    return {
+      categories: formattedCategories,
+      ...paginationMeta,
+      pagination: paginationMeta,
+    };
   },
 
   /**

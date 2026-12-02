@@ -22,12 +22,7 @@ export const supplierController = {
       return res.status(200).json({
         success: true,
         data: result.suppliers,
-        pagination: {
-          total: result.total,
-          page: result.page,
-          limit: result.limit,
-          totalPages: result.totalPages,
-        },
+        pagination: result.pagination,
       });
     } catch (error) {
       next(error);

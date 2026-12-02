@@ -3,6 +3,7 @@ import Brand, { normalizeBrandName } from '../models/Brand.js';
 import Item from '../models/Item.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
+import { paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
 
 function escapeRegex(value) {
@@ -256,7 +257,10 @@ export const brandService = {
   /**
    * Lists all brands for admin with itemCount per brand, search, and status filter.
    */
-  async listBrands({ storeId, filters = {}, session = null }) {
+  /**
+   * Lists brands for a store with itemCount, optional status filter, search, and pagination.
+   */
+  async listBrands({ storeId, filters = {}, pagination = {}, session = null }) {
     const query = {};
 
     // Status filter: 'active', 'inactive', or 'all'
@@ -279,8 +283,15 @@ export const brandService = {
     const scopedQuery = scopeToStore(query, storeId);
     const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
 
-    const [brands, itemCounts] = await Promise.all([
-      Brand.find(scopedQuery).sort({ name: 1 }).session(session || null),
+    const [{ docs: brands, pagination: paginationMeta }, itemCounts] = await Promise.all([
+      paginateQuery(Brand, scopedQuery, {
+        query: {
+          page: pagination.page ?? filters.page,
+          limit: pagination.limit ?? filters.limit,
+        },
+        sort: { name: 1 },
+        session,
+      }),
       Item.aggregate([
         {
           $match: {
@@ -302,7 +313,13 @@ export const brandService = {
       countMap.set(String(row._id), row.count);
     }
 
-    return brands.map((b) => formatBrand(b, countMap.get(String(b._id)) || 0));
+    const formattedBrands = brands.map((b) => formatBrand(b, countMap.get(String(b._id)) || 0));
+
+    return {
+      brands: formattedBrands,
+      ...paginationMeta,
+      pagination: paginationMeta,
+    };
   },
 
   /**

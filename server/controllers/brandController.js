@@ -12,14 +12,16 @@ export const brandController = {
    */
   async listBrands(req, res, next) {
     try {
-      const brands = await brandService.listBrands({
+      const result = await brandService.listBrands({
         storeId: req.storeId,
         filters: req.query,
+        pagination: req.query,
       });
 
       return res.status(200).json({
         success: true,
-        data: brands,
+        data: result.brands,
+        pagination: result.pagination,
       });
     } catch (error) {
       next(error);
