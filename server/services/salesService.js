@@ -14,7 +14,6 @@ import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
 import { paginateQuery } from '../utils/pagination.js';
-import { computeTotals, buildLineSignature } from '../utils/billTotals.js';
 import {
   allocateDiscountAcrossLinesPaise,
   splitGstTaxPaise,
