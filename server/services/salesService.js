@@ -17,8 +17,6 @@ import { paginateQuery } from '../utils/pagination.js';
 import { computeTotals, buildLineSignature } from '../utils/billTotals.js';
 import {
   allocateDiscountAcrossLinesPaise,
-  computeTotals,
-  buildLineSignature,
   splitGstTaxPaise,
 } from '../utils/billTotals.js';
 import { addDaysInStoreTz } from '../utils/storeDate.js';
@@ -424,8 +422,8 @@ export async function postDraftBill({
       const item = line.itemId ? itemsMap.get(String(line.itemId)) : null;
       const taxRate =
         line.taxRatePercent !== undefined &&
-        line.taxRatePercent !== null &&
-        Number(line.taxRatePercent) > 0
+          line.taxRatePercent !== null &&
+          Number(line.taxRatePercent) > 0
           ? Number(line.taxRatePercent)
           : Number(item?.tax?.taxRatePercent ?? line.taxRatePercent ?? 0) || 0;
 
