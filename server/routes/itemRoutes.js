@@ -23,6 +23,12 @@ router.get('/search', authorize('admin', 'salesman'), itemController.searchItems
 router.get('/next-code', authorize('admin'), itemController.getNextProductCode);
 
 // 2. Staged Import Endpoints (Admin only) - defined BEFORE /:id
+router.get(
+  '/import/template',
+  authorize('admin'),
+  importController.downloadTemplate
+);
+
 router.post(
   '/import/stage',
   authorize('admin'),

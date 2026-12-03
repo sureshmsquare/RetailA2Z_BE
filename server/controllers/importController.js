@@ -8,6 +8,29 @@ import { AppError } from '../utils/AppError.js';
  */
 export const importController = {
   /**
+   * GET /api/items/import/template
+   * Admin only - downloads sample .xlsx template
+   */
+  async downloadTemplate(req, res, next) {
+    try {
+      const { buffer, filename } = await importService.generateImportTemplate({
+        storeId: req.storeId,
+      });
+
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', buffer.length);
+
+      return res.status(200).send(buffer);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * POST /api/items/import/stage
    * Admin only (multipart file)
    */

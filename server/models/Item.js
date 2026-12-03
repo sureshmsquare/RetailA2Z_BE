@@ -1,5 +1,38 @@
 import mongoose from 'mongoose';
 
+function normalizeSpecText(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Builds a canonical case-insensitive key representing an item's full product specifications:
+ * name + categoryId + brandId + classSeries + size + length + variant.
+ */
+export function buildItemSpecKey({
+  name,
+  categoryId = null,
+  brandId = null,
+  classSeries = '',
+  size = '',
+  length = '',
+  variant = '',
+} = {}) {
+  const catStr = categoryId ? String(categoryId._id || categoryId) : '';
+  const brandStr = brandId ? String(brandId._id || brandId) : '';
+  return [
+    normalizeSpecText(name),
+    catStr,
+    brandStr,
+    normalizeSpecText(classSeries),
+    normalizeSpecText(size),
+    normalizeSpecText(length),
+    normalizeSpecText(variant),
+  ].join('|');
+}
+
 const mrpSourceSchema = new mongoose.Schema(
   {
     sourceName: { type: String, trim: true, default: '' },
