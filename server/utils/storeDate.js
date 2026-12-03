@@ -134,11 +134,49 @@ export function daysBetweenInStoreTz(fromIso, toIso, tz = DEFAULT_TIMEZONE) {
   return Math.round((utc2 - utc1) / (24 * 60 * 60 * 1000));
 }
 
+/**
+ * Returns the UTC [startUtc, endUtc) interval for a calendar date ('YYYY-MM-DD')
+ * in the specified store timezone.
+ *
+ * @param {string} dateStr - 'YYYY-MM-DD'
+ * @param {string} tz - IANA timezone string
+ * @returns {{ startUtc: Date, endUtc: Date }}
+ */
+export function getStoreDayRangeUtc(dateStr, tz = DEFAULT_TIMEZONE) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+
+  const localMidnightToUtc = (year, monthIndex, day) => {
+    const targetLocalUtc = Date.UTC(year, monthIndex, day, 0, 0, 0);
+    const offset0 = getTimeZoneOffsetMs(new Date(targetLocalUtc), tz);
+    const t1 = targetLocalUtc - offset0;
+    const offset1 = getTimeZoneOffsetMs(new Date(t1), tz);
+    return new Date(targetLocalUtc - offset1);
+  };
+
+  const startUtc = localMidnightToUtc(y, m - 1, d);
+  const endUtc = localMidnightToUtc(y, m - 1, d + 1);
+  return { startUtc, endUtc };
+}
+
+/**
+ * Shifts a 'YYYY-MM-DD' calendar date string by deltaDays and returns 'YYYY-MM-DD'.
+ */
+export function shiftStoreDateString(dateStr, deltaDays) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const shifted = new Date(Date.UTC(y, m - 1, d + Number(deltaDays), 0, 0, 0));
+  const sy = shifted.getUTCFullYear();
+  const sm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const sd = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${sy}-${sm}-${sd}`;
+}
+
 export default {
   getTimeZoneOffsetMs,
   formatStoreDate,
   getStoreToday,
   addDaysInStoreTz,
   daysBetweenInStoreTz,
+  getStoreDayRangeUtc,
+  shiftStoreDateString,
 };
 

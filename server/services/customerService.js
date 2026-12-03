@@ -16,6 +16,27 @@ import { AppError } from '../utils/AppError.js';
 import { toPaise } from '../utils/money.js';
 import { parsePagination, buildPaginationMeta, paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
+import { getCustomerBalancesMap } from './customerCreditAdapter.js';
+
+async function formatCustomersWithBalances(storeId, customers, session = null, precomputedBalancesMap = null) {
+  if (!Array.isArray(customers) || customers.length === 0) {
+    return [];
+  }
+  const balancesMap =
+    precomputedBalancesMap ||
+    (await getCustomerBalancesMap(
+      storeId,
+      customers.map((c) => c._id),
+      session
+    ));
+  return customers.map((c) => formatCustomerForResponse(c, balancesMap.get(String(c._id))));
+}
+
+async function formatCustomerWithBalances(storeId, customer, session = null) {
+  if (!customer) return null;
+  const [formatted] = await formatCustomersWithBalances(storeId, [customer], session);
+  return formatted;
+}
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -313,19 +334,33 @@ export const customerService = {
       query.isActive = String(isActiveFilter) === 'true';
     }
 
-    // 4. Overdue filter placeholder
-    // In Phase 1, invoices do not exist yet, so overdueAmount is 0 for all customers.
-    // If overdue_only is true, returns empty results as wired placeholder.
+    // 4. Filter by overdue_only (customers with at least one overdue posted open invoice)
     const overdueOnlyFilter =
       filters.overdue_only !== undefined ? filters.overdue_only : filters.overdueOnly;
-    if (overdueOnlyFilter !== undefined && String(overdueOnlyFilter) === 'true') {
-      const { page, limit } = parsePagination(pagination, { defaultLimit: 20, maxLimit: 100 });
-      const paginationMeta = buildPaginationMeta({ page, limit, total: 0 });
-      return {
-        customers: [],
-        ...paginationMeta,
-        pagination: paginationMeta,
-      };
+    const isOverdueOnly =
+      overdueOnlyFilter !== undefined && String(overdueOnlyFilter) === 'true';
+
+    let precomputedBalancesMap = null;
+    if (isOverdueOnly) {
+      precomputedBalancesMap = await getCustomerBalancesMap(storeId, null, session);
+      const overdueCustomerIds = [];
+      for (const [custId, metrics] of precomputedBalancesMap.entries()) {
+        if (metrics.overduePaise > 0) {
+          overdueCustomerIds.push(new mongoose.Types.ObjectId(custId));
+        }
+      }
+
+      if (overdueCustomerIds.length === 0) {
+        const { page, limit } = parsePagination(pagination, { defaultLimit: 20, maxLimit: 100 });
+        const paginationMeta = buildPaginationMeta({ page, limit, total: 0 });
+        return {
+          customers: [],
+          ...paginationMeta,
+          pagination: paginationMeta,
+        };
+      }
+
+      query._id = { $in: overdueCustomerIds };
     }
 
     const scopedQuery = scopeToStore(query, storeId);
@@ -344,7 +379,12 @@ export const customerService = {
       session,
     });
 
-    const formattedCustomers = customers.map((c) => formatCustomerForResponse(c));
+    const formattedCustomers = await formatCustomersWithBalances(
+      storeId,
+      customers,
+      session,
+      precomputedBalancesMap
+    );
 
     return {
       customers: formattedCustomers,
@@ -377,7 +417,7 @@ export const customerService = {
       .lean()
       .session(session || null);
 
-    return customers.map((c) => formatCustomerForResponse(c));
+    return formatCustomersWithBalances(storeId, customers, session);
   },
 
   /**
@@ -402,7 +442,7 @@ export const customerService = {
       throw new AppError('Customer not found in this store', 404);
     }
 
-    return formatCustomerForResponse(customer);
+    return formatCustomerWithBalances(storeId, customer, session);
   },
 
   /**
@@ -516,7 +556,7 @@ export const customerService = {
       reason: 'Basic details updated',
     });
 
-    return formatCustomerForResponse(customer);
+    return formatCustomerWithBalances(storeId, customer, session);
   },
 
   /**
@@ -636,7 +676,7 @@ export const customerService = {
     });
 
     return {
-      customer: formatCustomerForResponse(customer),
+      customer: await formatCustomerWithBalances(storeId, customer, session),
       history: formatCreditHistoryForResponse(
         Array.isArray(historyEntry) ? historyEntry[0] : historyEntry
       ),
@@ -681,7 +721,7 @@ export const customerService = {
       reason: customer.isActive ? 'Customer activated' : 'Customer deactivated',
     });
 
-    return formatCustomerForResponse(customer);
+    return formatCustomerWithBalances(storeId, customer, session);
   },
 
   /**
