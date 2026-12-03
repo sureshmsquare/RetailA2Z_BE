@@ -1,9 +1,79 @@
 import mongoose from 'mongoose';
 import Customer from '../models/Customer.js';
+import Invoice from '../models/Invoice.js';
 import Store from '../models/Store.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { toRupees } from '../utils/money.js';
 import { daysBetweenInStoreTz } from '../utils/storeDate.js';
+
+/**
+ * Aggregates live open invoice balances (outstanding, overdue, oldest overdue days)
+ * for one or more customers in a store, or all customers in the store when customerIds is null.
+ *
+ * @param {string|mongoose.Types.ObjectId} storeId
+ * @param {Array<string|mongoose.Types.ObjectId>|null} customerIds
+ * @param {mongoose.ClientSession|null} session
+ * @returns {Promise<Map<string, { outstandingPaise: number, overduePaise: number, oldestOverdueDays: number }>>}
+ */
+export async function getCustomerBalancesMap(storeId, customerIds = null, session = null) {
+  const balancesMap = new Map();
+  if (Array.isArray(customerIds) && customerIds.length === 0) {
+    return balancesMap;
+  }
+
+  const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+  const invoiceFilter = {
+    storeId: storeObjectId,
+    settlementStatus: { $in: ['unpaid', 'part_paid'] },
+    status: 'posted',
+  };
+
+  if (Array.isArray(customerIds)) {
+    invoiceFilter['customer.customerId'] = {
+      $in: customerIds.map((id) => new mongoose.Types.ObjectId(String(id))),
+    };
+  } else {
+    invoiceFilter['customer.customerId'] = { $ne: null };
+  }
+
+  const [openInvoices, storeDoc] = await Promise.all([
+    Invoice.find(invoiceFilter)
+      .select('customer.customerId payment.balancePaise dueDate')
+      .session(session || null)
+      .lean(),
+    Store.findById(storeObjectId).select('timezone').session(session || null).lean(),
+  ]);
+
+  const storeTimezone = storeDoc?.timezone || 'Asia/Kolkata';
+  const now = new Date();
+
+  for (const inv of openInvoices) {
+    const custId = inv.customer?.customerId ? String(inv.customer.customerId) : null;
+    if (!custId) continue;
+
+    const bal = Math.max(0, Math.round(Number(inv.payment?.balancePaise) || 0));
+    if (bal <= 0) continue;
+
+    let entry = balancesMap.get(custId);
+    if (!entry) {
+      entry = { outstandingPaise: 0, overduePaise: 0, oldestOverdueDays: 0 };
+      balancesMap.set(custId, entry);
+    }
+
+    entry.outstandingPaise += bal;
+    if (inv.dueDate) {
+      const days = daysBetweenInStoreTz(inv.dueDate, now, storeTimezone);
+      if (days > 0) {
+        entry.overduePaise += bal;
+        if (days > entry.oldestOverdueDays) {
+          entry.oldestOverdueDays = days;
+        }
+      }
+    }
+  }
+
+  return balancesMap;
+}
 
 /**
  * Live invoice balance provider calculated directly from posted open invoices.
@@ -12,42 +82,14 @@ import { daysBetweenInStoreTz } from '../utils/storeDate.js';
  */
 async function defaultInvoiceBalanceProvider(storeId, customerId, session = null) {
   try {
-    const Invoice = mongoose.models.Invoice;
-    if (!Invoice) {
-      return { outstandingPaise: 0, overduePaise: 0, oldestOverdueDays: 0 };
-    }
-
-    const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
-    const [openInvoices, storeDoc] = await Promise.all([
-      Invoice.find({
-        storeId: storeObjectId,
-        'customer.customerId': new mongoose.Types.ObjectId(String(customerId)),
-        settlementStatus: { $in: ['unpaid', 'part_paid'] },
-        status: 'posted',
-      }).session(session || null),
-      Store.findById(storeObjectId).select('timezone').session(session || null).lean(),
-    ]);
-
-    const storeTimezone = storeDoc?.timezone || 'Asia/Kolkata';
-    let outstandingPaise = 0;
-    let overduePaise = 0;
-    let oldestOverdueDays = 0;
-    const now = new Date();
-
-    for (const inv of openInvoices) {
-      const bal = Math.max(0, Math.round(Number(inv.payment?.balancePaise) || 0));
-      if (bal <= 0) continue;
-
-      outstandingPaise += bal;
-      if (inv.dueDate) {
-        const days = daysBetweenInStoreTz(inv.dueDate, now, storeTimezone);
-        if (days > 0) {
-          overduePaise += bal;
-          if (days > oldestOverdueDays) oldestOverdueDays = days;
-        }
+    const balancesMap = await getCustomerBalancesMap(storeId, [customerId], session);
+    return (
+      balancesMap.get(String(customerId)) || {
+        outstandingPaise: 0,
+        overduePaise: 0,
+        oldestOverdueDays: 0,
       }
-    }
-    return { outstandingPaise, overduePaise, oldestOverdueDays };
+    );
   } catch {
     return { outstandingPaise: 0, overduePaise: 0, oldestOverdueDays: 0 };
   }
@@ -147,6 +189,7 @@ export async function getCustomerCredit(storeId, customerId, session = null) {
 }
 
 export default {
+  getCustomerBalancesMap,
   getCreditProfile,
   getCustomerCredit,
   setInvoiceBalanceProvider,

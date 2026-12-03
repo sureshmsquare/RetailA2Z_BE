@@ -151,9 +151,9 @@ customerSchema.index({ storeId: 1, creditEnabled: 1 });
 /**
  * Formats a Customer document for API responses.
  * Provides both camelCase and snake_case properties to ensure complete compatibility.
- * Outstanding amount, overdue amount, and oldest overdue days return 0 placeholders.
+ * Accepts optional live balance metrics ({ outstandingPaise, overduePaise, oldestOverdueDays }).
  */
-export function formatCustomerForResponse(customerDoc) {
+export function formatCustomerForResponse(customerDoc, balanceMetrics = null) {
   if (!customerDoc) return null;
   const raw = customerDoc.toObject ? customerDoc.toObject() : { ...customerDoc };
 
@@ -164,6 +164,19 @@ export function formatCustomerForResponse(customerDoc) {
       : 0;
   const creditDays = creditEnabled && raw.creditDays ? raw.creditDays : null;
   const creditTermsLabel = creditEnabled && creditDays ? `${creditDays} days` : 'No credit';
+
+  const outstandingAmount =
+    balanceMetrics?.outstandingPaise !== undefined
+      ? toRupees(Math.max(0, Math.round(Number(balanceMetrics.outstandingPaise) || 0)))
+      : Math.max(0, Number(balanceMetrics?.outstandingAmount) || 0);
+  const overdueAmount =
+    balanceMetrics?.overduePaise !== undefined
+      ? toRupees(Math.max(0, Math.round(Number(balanceMetrics.overduePaise) || 0)))
+      : Math.max(0, Number(balanceMetrics?.overdueAmount) || 0);
+  const oldestOverdueDays = Math.max(
+    0,
+    Math.round(Number(balanceMetrics?.oldestOverdueDays) || 0)
+  );
 
   const customerId = raw._id ? String(raw._id) : raw.id;
   const storeId = raw.storeId ? (raw.storeId._id ? String(raw.storeId._id) : String(raw.storeId)) : null;
@@ -192,12 +205,12 @@ export function formatCustomerForResponse(customerDoc) {
     credit_days: creditDays,
     creditTermsLabel,
     credit_terms_label: creditTermsLabel,
-    outstandingAmount: 0,
-    outstanding_amount: 0,
-    overdueAmount: 0,
-    overdue_amount: 0,
-    oldestOverdueDays: 0,
-    oldest_overdue_days: 0,
+    outstandingAmount,
+    outstanding_amount: outstandingAmount,
+    overdueAmount,
+    overdue_amount: overdueAmount,
+    oldestOverdueDays,
+    oldest_overdue_days: oldestOverdueDays,
     isActive: Boolean(raw.isActive),
     is_active: Boolean(raw.isActive),
     createdBy: raw.createdBy,
