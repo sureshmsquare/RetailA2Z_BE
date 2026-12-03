@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import Item from '../models/Item.js';
+import Item, { buildItemSpecKey } from '../models/Item.js';
 import Category from '../models/Category.js';
 import Brand from '../models/Brand.js';
 import Counter, { ITEM_CODE_COUNTER_KEY, ITEM_CODE_START_SEQ } from '../models/Counter.js';
@@ -138,6 +138,31 @@ async function resolveActiveBrand({ storeId, brandId, session = null }) {
   }
 
   return brand;
+}
+
+/**
+ * Checks whether another item in the same store already has the exact same full specification
+ * (name + categoryId + brandId + classSeries + size + length + variant).
+ */
+async function findDuplicateSpecItem({ storeId, specFields, excludeItemId = null, session = null }) {
+  const targetKey = buildItemSpecKey(specFields);
+  const query = scopeToStore(
+    {
+      categoryId: specFields.categoryId || null,
+      brandId: specFields.brandId || null,
+    },
+    storeId
+  );
+  if (excludeItemId) {
+    query._id = { $ne: excludeItemId };
+  }
+
+  const candidates = await Item.find(query)
+    .select('_id productCode name categoryId brandId classSeries size length variant')
+    .lean()
+    .session(session || null);
+
+  return candidates.find((candidate) => buildItemSpecKey(candidate) === targetKey) || null;
 }
 
 /**
@@ -300,6 +325,27 @@ export const itemService = {
 
     // Validate brandId if provided (must exist, belong to same store, and be active)
     const resolvedBrand = await resolveActiveBrand({ storeId, brandId, session });
+
+    // Full-spec duplicate check (name + category + brand + classSeries + size + length + variant)
+    const dupSpecItem = await findDuplicateSpecItem({
+      storeId,
+      specFields: {
+        name,
+        categoryId: resolvedCategory ? resolvedCategory._id : null,
+        brandId: resolvedBrand ? resolvedBrand._id : null,
+        classSeries,
+        size,
+        length,
+        variant,
+      },
+      session,
+    });
+    if (dupSpecItem) {
+      throw new AppError(
+        `An item with the same name, category, brand, and specifications already exists (${dupSpecItem.productCode}).`,
+        409
+      );
+    }
 
     const mrpPaise =
       rawMrpPaise !== null && rawMrpPaise !== undefined && rawMrpPaise !== ''
@@ -551,6 +597,28 @@ export const itemService = {
         item.purchasePricePaise = null;
         item.purchasePrice = null;
       }
+    }
+
+    // Full-spec duplicate check against other items in the store
+    const dupSpecItem = await findDuplicateSpecItem({
+      storeId,
+      specFields: {
+        name: item.name,
+        categoryId: item.categoryId || null,
+        brandId: item.brandId || null,
+        classSeries: item.classSeries,
+        size: item.size,
+        length: item.length,
+        variant: item.variant,
+      },
+      excludeItemId: item._id,
+      session,
+    });
+    if (dupSpecItem) {
+      throw new AppError(
+        `Another item with the same name, category, brand, and specifications already exists (${dupSpecItem.productCode}).`,
+        409
+      );
     }
 
     item.updatedBy = actor;

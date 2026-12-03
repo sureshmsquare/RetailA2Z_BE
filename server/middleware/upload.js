@@ -6,18 +6,29 @@ import { AppError } from '../utils/AppError.js';
 const storage = multer.memoryStorage();
 
 // Supported MIME types and extensions for staged import
-const ALLOWED_EXTENSIONS = ['.csv', '.xlsx', '.xls'];
+// Note: ExcelJS only parses .xlsx (OOXML), not legacy binary .xls.
+const ALLOWED_EXTENSIONS = ['.csv', '.xlsx'];
 const ALLOWED_MIME_TYPES = [
   'text/csv',
   'application/csv',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-excel',
+  'application/vnd.ms-excel', // Windows browsers often report .csv with this MIME type
   'text/plain',
   'application/octet-stream', // Some browsers send XLSX as octet-stream
 ];
 
 function fileFilter(req, file, cb) {
   const ext = path.extname(file.originalname).toLowerCase();
+
+  if (ext === '.xls') {
+    return cb(
+      new AppError(
+        'Legacy .xls format is not supported. Please save the file as .xlsx or .csv and upload again.',
+        400
+      ),
+      false
+    );
+  }
 
   const isExtValid = ALLOWED_EXTENSIONS.includes(ext);
   const isMimeValid = ALLOWED_MIME_TYPES.includes(file.mimetype) || isExtValid;
@@ -27,7 +38,7 @@ function fileFilter(req, file, cb) {
   }
 
   return cb(
-    new AppError('Invalid file format. Only CSV and Excel (.xlsx) files are allowed.', 400),
+    new AppError('Invalid file format. Only CSV (.csv) and Excel (.xlsx) files are allowed.', 400),
     false
   );
 }
