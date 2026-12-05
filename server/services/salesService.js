@@ -16,6 +16,8 @@ import { toPaise, toRupees } from '../utils/money.js';
 import { paginateQuery } from '../utils/pagination.js';
 import {
   allocateDiscountAcrossLinesPaise,
+  computeTotals,
+  buildLineSignature,
   splitGstTaxPaise,
 } from '../utils/billTotals.js';
 import { addDaysInStoreTz } from '../utils/storeDate.js';

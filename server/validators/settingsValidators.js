@@ -1,0 +1,159 @@
+import { body, param } from 'express-validator';
+import { isValidIndianMobile, normalizeIndianMobile } from '../utils/phone.js';
+import { USER_ROLES } from '../models/User.js';
+
+const SUPPORTED_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED'];
+
+const collapseSpaces = (value) =>
+  typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value;
+
+export const validateUpdateCompanySettings = [
+  body('name')
+    .customSanitizer(collapseSpaces)
+    .notEmpty()
+    .withMessage('Shop name is required')
+    .isLength({ max: 120 })
+    .withMessage('Shop name must be at most 120 characters'),
+
+  body('legalName')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? collapseSpaces(val) : ''))
+    .isLength({ max: 150 })
+    .withMessage('Legal name must be at most 150 characters'),
+
+  body('address.line1')
+    .customSanitizer(collapseSpaces)
+    .notEmpty()
+    .withMessage('Address Line 1 is required')
+    .isLength({ max: 200 })
+    .withMessage('Address Line 1 must be at most 200 characters'),
+
+  body('address.line2')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? collapseSpaces(val) : ''))
+    .isLength({ max: 200 })
+    .withMessage('Address Line 2 must be at most 200 characters'),
+
+  body('address.pincode')
+    .optional({ nullable: true, checkFalsy: true })
+    .trim()
+    .custom((val) => {
+      if (!val) return true;
+      if (!/^\d{6}$/.test(String(val))) {
+        throw new Error('PIN code must be a 6-digit number');
+      }
+      return true;
+    }),
+
+  body('address.city')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? collapseSpaces(val) : ''))
+    .isLength({ max: 100 })
+    .withMessage('City must be at most 100 characters'),
+
+  body('address.state')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? collapseSpaces(val) : ''))
+    .isLength({ max: 100 })
+    .withMessage('State must be at most 100 characters'),
+
+  body('phone')
+    .optional({ nullable: true, checkFalsy: true })
+    .custom((val) => {
+      if (!val || String(val).trim() === '') return true;
+      const trimmed = String(val).trim();
+      if (isValidIndianMobile(trimmed)) return true;
+      const digitsOnly = trimmed.replace(/\D/g, '');
+      if (/^[+]?[\d\s\-().]{7,20}$/.test(trimmed) && digitsOnly.length >= 10 && digitsOnly.length <= 15) {
+        return true;
+      }
+      throw new Error('Please enter a valid phone number (10 to 15 digits)');
+    })
+    .customSanitizer((val) => {
+      if (!val || String(val).trim() === '') return '';
+      const trimmed = String(val).trim();
+      return normalizeIndianMobile(trimmed) || trimmed;
+    }),
+
+  body('email')
+    .optional({ nullable: true, checkFalsy: true })
+    .isEmail()
+    .withMessage('Please enter a valid email address')
+    .customSanitizer((val) => (!val || String(val).trim() === '' ? '' : String(val).trim().toLowerCase())),
+
+  body('currency')
+    .optional({ nullable: true, checkFalsy: true })
+    .trim()
+    .toUpperCase()
+    .isIn(SUPPORTED_CURRENCIES)
+    .withMessage(`Currency must be one of: ${SUPPORTED_CURRENCIES.join(', ')}`),
+
+  body('lowStockAlert')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (val === undefined || val === null || val === '') return true;
+      const num = Number(val);
+      if (!Number.isInteger(num) || num < 0) {
+        throw new Error('Low stock alert must be a non-negative whole number');
+      }
+      return true;
+    })
+    .customSanitizer((val) => (val === undefined || val === null || val === '' ? 5 : Number(val))),
+
+  body('allowNegativeStock')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (typeof val === 'boolean' || val === 'true' || val === 'false') return true;
+      throw new Error('allowNegativeStock must be a boolean');
+    })
+    .customSanitizer((val) => val === true || val === 'true'),
+];
+
+const VALID_ROLES = Object.values(USER_ROLES);
+
+export const validateCreateStaff = [
+  body('name')
+    .customSanitizer(collapseSpaces)
+    .notEmpty()
+    .withMessage('Staff name is required')
+    .isLength({ max: 100 })
+    .withMessage('Staff name must be at most 100 characters'),
+
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email is required')
+    .isEmail()
+    .withMessage('Please enter a valid email address')
+    .customSanitizer((val) => String(val).trim().toLowerCase()),
+
+  body('password')
+    .isString()
+    .withMessage('Password is required')
+    .isLength({ min: 8 })
+    .withMessage('Password must be at least 8 characters long'),
+
+  body('role')
+    .trim()
+    .toLowerCase()
+    .isIn(VALID_ROLES)
+    .withMessage(`Role must be one of: ${VALID_ROLES.join(', ')}`),
+];
+
+export const validateToggleStaffStatus = [
+  param('id').isMongoId().withMessage('Invalid staff ID format'),
+  body('isActive')
+    .optional()
+    .custom((val) => {
+      if (typeof val === 'boolean' || val === 'true' || val === 'false') return true;
+      throw new Error('Field "isActive" must be a boolean');
+    })
+    .customSanitizer((val) => val === true || val === 'true'),
+];
+
+export default {
+  validateUpdateCompanySettings,
+  validateCreateStaff,
+  validateToggleStaffStatus,
+};
+

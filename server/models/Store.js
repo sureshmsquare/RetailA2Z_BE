@@ -7,6 +7,11 @@ const addressSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    line2: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     city: {
       type: String,
       trim: true,
@@ -33,6 +38,11 @@ const storeSchema = new mongoose.Schema(
       required: [true, 'Store name is required'],
       trim: true,
     },
+    legalName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     storeCode: {
       type: String,
       trim: true,
@@ -41,6 +51,22 @@ const storeSchema = new mongoose.Schema(
     address: {
       type: addressSchema,
       default: () => ({}),
+    },
+    phone: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    email: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: '',
+    },
+    currency: {
+      type: String,
+      trim: true,
+      default: 'INR',
     },
     gstin: {
       type: String,
@@ -56,6 +82,10 @@ const storeSchema = new mongoose.Schema(
       type: Number,
       default: 5,
       min: [0, 'Low stock alert threshold cannot be negative'],
+    },
+    allowNegativeStock: {
+      type: Boolean,
+      default: false,
     },
     isActive: {
       type: Boolean,
