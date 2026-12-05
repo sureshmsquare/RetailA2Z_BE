@@ -5,6 +5,7 @@ import { validate } from '../middleware/validate.js';
 import {
   validateUpdateCompanySettings,
   validateCreateStaff,
+  validateUpdateStaff,
   validateToggleStaffStatus,
 } from '../validators/settingsValidators.js';
 
@@ -29,6 +30,9 @@ router.get('/staff', settingsController.listStaff);
 
 // POST /api/settings/staff
 router.post('/staff', validateCreateStaff, validate, settingsController.createStaff);
+
+// PUT /api/settings/staff/:id
+router.put('/staff/:id', validateUpdateStaff, validate, settingsController.updateStaff);
 
 // PATCH /api/settings/staff/:id/status
 router.patch(

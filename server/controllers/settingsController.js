@@ -80,6 +80,27 @@ export const settingsController = {
   },
 
   /**
+   * PUT /api/settings/staff/:id
+   */
+  async updateStaff(req, res, next) {
+    try {
+      const data = await settingsService.updateStaff({
+        storeId: req.storeId,
+        staffId: req.params.id,
+        payload: req.body,
+        actor: req.user,
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Staff account updated successfully.',
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * PATCH /api/settings/staff/:id/status
    */
   async toggleStaffStatus(req, res, next) {

@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticate, requireStoreAccess, authorize } from '../middleware/auth.js';
+import { authenticate, requireStoreAccess, authorize, requirePermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import salesController from '../controllers/salesController.js';
 import {
@@ -15,7 +15,12 @@ const router = express.Router();
  * Authenticate + requireStoreAccess.
  * Allowed roles: "admin", "salesman".
  */
-router.use(authenticate, requireStoreAccess, authorize('admin', 'salesman'));
+router.use(
+  authenticate,
+  requireStoreAccess,
+  authorize('admin', 'salesman'),
+  requirePermission('sales')
+);
 
 router.get('/invoices', validateListInvoices, validate, salesController.listInvoices);
 router.get('/invoices/:id', validateInvoiceId, validate, salesController.getInvoice);

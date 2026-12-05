@@ -70,8 +70,44 @@ export async function authenticate(req, res, next) {
 /**
  * Role-based Authorization Middleware:
  * e.g. authorize('admin'), authorize('admin', 'salesman')
+ * Optionally accepts a single config object: { roles, permission, permissions }.
  */
 export function authorize(...roles) {
+  if (roles.length === 1 && typeof roles[0] === 'object' && roles[0] !== null && !Array.isArray(roles[0])) {
+    const config = roles[0];
+    const allowedRoles = Array.isArray(config.roles) ? config.roles : [];
+    const requiredPerms = [
+      ...(config.permission ? [config.permission] : []),
+      ...(Array.isArray(config.permissions) ? config.permissions : []),
+    ];
+
+    return (req, res, next) => {
+      if (!req.user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Authentication required.',
+        });
+      }
+      if (allowedRoles.length > 0 && !allowedRoles.includes(req.user.role)) {
+        return res.status(403).json({
+          success: false,
+          message: `Forbidden: role '${req.user.role}' lacks permission for this resource.`,
+        });
+      }
+      if (req.user.role !== 'admin' && requiredPerms.length > 0) {
+        const userPerms = Array.isArray(req.user.permissions) ? req.user.permissions : [];
+        const hasAll = requiredPerms.every((p) => userPerms.includes(p));
+        if (!hasAll) {
+          return res.status(403).json({
+            success: false,
+            message: `Forbidden: missing required module permission (${requiredPerms.join(', ')}).`,
+          });
+        }
+      }
+      next();
+    };
+  }
+
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({
@@ -84,6 +120,39 @@ export function authorize(...roles) {
       return res.status(403).json({
         success: false,
         message: `Forbidden: role '${req.user.role}' lacks permission for this resource.`,
+      });
+    }
+
+    next();
+  };
+}
+
+/**
+ * Module Permission Middleware:
+ * Admins always pass. Non-admin roles (salesman, collections) must hold every specified permission in user.permissions.
+ */
+export function requirePermission(...requiredPermissions) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required.',
+      });
+    }
+
+    if (req.user.role === 'admin') {
+      return next();
+    }
+
+    const userPermissions = Array.isArray(req.user.permissions)
+      ? req.user.permissions
+      : [];
+
+    const hasAll = requiredPermissions.every((perm) => userPermissions.includes(perm));
+    if (!hasAll) {
+      return res.status(403).json({
+        success: false,
+        message: `Forbidden: missing required module permission (${requiredPermissions.join(', ')}).`,
       });
     }
 

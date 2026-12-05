@@ -1,6 +1,6 @@
 import { body, param } from 'express-validator';
 import { isValidIndianMobile, normalizeIndianMobile } from '../utils/phone.js';
-import { USER_ROLES } from '../models/User.js';
+import { USER_ROLES, MODULE_PERMISSIONS } from '../models/User.js';
 
 const SUPPORTED_CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED'];
 
@@ -111,13 +111,46 @@ export const validateUpdateCompanySettings = [
 
 const VALID_ROLES = Object.values(USER_ROLES);
 
+const staffNameRule = body('name')
+  .customSanitizer(collapseSpaces)
+  .notEmpty()
+  .withMessage('Staff name is required')
+  .isLength({ max: 100 })
+  .withMessage('Staff name must be at most 100 characters');
+
+const staffRoleRule = body('role')
+  .trim()
+  .toLowerCase()
+  .isIn(VALID_ROLES)
+  .withMessage(`Role must be one of: ${VALID_ROLES.join(', ')}`);
+
+const staffPermissionsRule = body('permissions')
+  .optional({ nullable: true })
+  .custom((val) => {
+    if (val === undefined || val === null) return true;
+    if (!Array.isArray(val)) {
+      throw new Error('Permissions must be an array of module keys');
+    }
+    for (const perm of val) {
+      const clean = String(perm || '').trim().toLowerCase();
+      if (!MODULE_PERMISSIONS.includes(clean)) {
+        throw new Error(`Invalid module permission: ${perm}`);
+      }
+    }
+    return true;
+  })
+  .customSanitizer((val) => {
+    if (!Array.isArray(val)) return [];
+    const unique = new Set(
+      val
+        .map((p) => String(p || '').trim().toLowerCase())
+        .filter((p) => MODULE_PERMISSIONS.includes(p))
+    );
+    return [...unique];
+  });
+
 export const validateCreateStaff = [
-  body('name')
-    .customSanitizer(collapseSpaces)
-    .notEmpty()
-    .withMessage('Staff name is required')
-    .isLength({ max: 100 })
-    .withMessage('Staff name must be at most 100 characters'),
+  staffNameRule,
 
   body('email')
     .trim()
@@ -133,11 +166,15 @@ export const validateCreateStaff = [
     .isLength({ min: 8 })
     .withMessage('Password must be at least 8 characters long'),
 
-  body('role')
-    .trim()
-    .toLowerCase()
-    .isIn(VALID_ROLES)
-    .withMessage(`Role must be one of: ${VALID_ROLES.join(', ')}`),
+  staffRoleRule,
+  staffPermissionsRule,
+];
+
+export const validateUpdateStaff = [
+  param('id').isMongoId().withMessage('Invalid staff ID format'),
+  staffNameRule,
+  staffRoleRule,
+  staffPermissionsRule,
 ];
 
 export const validateToggleStaffStatus = [
