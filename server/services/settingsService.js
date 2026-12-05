@@ -1,0 +1,242 @@
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import Store from '../models/Store.js';
+import User from '../models/User.js';
+import auditService from './auditService.js';
+import { AppError } from '../utils/AppError.js';
+
+export function formatStaffMember(userDoc) {
+  if (!userDoc) return null;
+  return {
+    id: String(userDoc._id),
+    name: userDoc.name || '',
+    email: userDoc.email || '',
+    role: userDoc.role,
+    isActive: Boolean(userDoc.isActive),
+  };
+}
+
+export function formatCompanySettings(storeDoc) {
+  if (!storeDoc) return null;
+  return {
+    id: String(storeDoc._id),
+    name: storeDoc.name || '',
+    legalName: storeDoc.legalName || '',
+    storeCode: storeDoc.storeCode || '',
+    gstin: storeDoc.gstin || '',
+    address: {
+      line1: storeDoc.address?.line1 || '',
+      line2: storeDoc.address?.line2 || '',
+      city: storeDoc.address?.city || '',
+      state: storeDoc.address?.state || '',
+      pincode: storeDoc.address?.pincode || '',
+    },
+    phone: storeDoc.phone || '',
+    email: storeDoc.email || '',
+    currency: storeDoc.currency || 'INR',
+    lowStockAlert: storeDoc.lowStockAlert ?? 5,
+    allowNegativeStock: Boolean(storeDoc.allowNegativeStock),
+    timezone: storeDoc.timezone || 'Asia/Kolkata',
+    updatedAt: storeDoc.updatedAt || null,
+  };
+}
+
+/**
+ * Settings Service factory supporting dependency injection in tests.
+ */
+export function createSettingsService({
+  StoreModel = Store,
+  UserModel = User,
+  AuditService = auditService,
+  Bcrypt = bcrypt,
+} = {}) {
+  return {
+    /**
+     * Fetches company settings for the active store.
+     */
+    async getCompanySettings({ storeId }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const storeDoc = await StoreModel.findById(storeObjectId).lean();
+      if (!storeDoc) {
+        throw new AppError('Store not found', 404);
+      }
+      return formatCompanySettings(storeDoc);
+    },
+
+    /**
+     * Updates company settings for the active store and logs the change.
+     */
+    async updateCompanySettings({ storeId, payload = {}, actor = null }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const storeDoc = await StoreModel.findById(storeObjectId);
+      if (!storeDoc) {
+        throw new AppError('Store not found', 404);
+      }
+
+      const before = formatCompanySettings(storeDoc);
+
+      storeDoc.name = String(payload.name || '').trim();
+      storeDoc.legalName =
+        payload.legalName !== undefined && payload.legalName !== null
+          ? String(payload.legalName).trim()
+          : '';
+      storeDoc.address = {
+        line1: String(payload.address?.line1 || '').trim(),
+        line2: String(payload.address?.line2 || '').trim(),
+        city: String(payload.address?.city || '').trim(),
+        state: String(payload.address?.state || '').trim(),
+        pincode: String(payload.address?.pincode || '').trim(),
+      };
+      storeDoc.phone =
+        payload.phone !== undefined && payload.phone !== null
+          ? String(payload.phone).trim()
+          : '';
+      storeDoc.email =
+        payload.email !== undefined && payload.email !== null
+          ? String(payload.email).trim().toLowerCase()
+          : '';
+      storeDoc.currency =
+        payload.currency !== undefined && payload.currency !== null && String(payload.currency).trim() !== ''
+          ? String(payload.currency).trim().toUpperCase()
+          : storeDoc.currency || 'INR';
+
+      if (payload.lowStockAlert !== undefined && payload.lowStockAlert !== null && payload.lowStockAlert !== '') {
+        storeDoc.lowStockAlert = Math.max(0, Math.round(Number(payload.lowStockAlert)));
+      }
+      if (payload.allowNegativeStock !== undefined) {
+        storeDoc.allowNegativeStock = Boolean(payload.allowNegativeStock);
+      }
+
+      await storeDoc.save();
+      const after = formatCompanySettings(storeDoc);
+
+      if (AuditService?.log) {
+        await AuditService.log({
+          actor,
+          storeId: storeObjectId,
+          action: 'UPDATE_COMPANY_SETTINGS',
+          entity: 'Store',
+          entityId: storeDoc._id,
+          before,
+          after,
+        });
+      }
+
+      return after;
+    },
+
+    /**
+     * Lists all staff members assigned to the active store (never returning passwordHash).
+     */
+    async listStaff({ storeId }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const users = await UserModel.find({ storeIds: storeObjectId })
+        .select('name email role isActive createdAt')
+        .sort({ createdAt: 1, name: 1 })
+        .lean();
+
+      return users.map(formatStaffMember);
+    },
+
+    /**
+     * Creates a new staff user assigned to the active store and logs STAFF_CREATED.
+     */
+    async createStaff({ storeId, payload = {}, actor = null }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const cleanName = String(payload.name || '').trim();
+      const normalizedEmail = String(payload.email || '').trim().toLowerCase();
+      const role = String(payload.role || '').trim().toLowerCase();
+      const password = String(payload.password || '');
+
+      const existing = await UserModel.findOne({ email: normalizedEmail })
+        .select('_id')
+        .lean();
+      if (existing) {
+        throw new AppError('A user with this email is already registered.', 409);
+      }
+
+      const salt = await Bcrypt.genSalt(10);
+      const passwordHash = await Bcrypt.hash(password, salt);
+
+      let createdUser;
+      try {
+        createdUser = await UserModel.create({
+          name: cleanName,
+          email: normalizedEmail,
+          passwordHash,
+          role,
+          storeIds: [storeObjectId],
+          isActive: true,
+          createdBy: actor?._id || actor?.id || null,
+        });
+      } catch (err) {
+        if (err && err.code === 11000) {
+          throw new AppError('A user with this email is already registered.', 409);
+        }
+        throw err;
+      }
+
+      const formatted = formatStaffMember(createdUser);
+
+      if (AuditService?.log) {
+        await AuditService.log({
+          actor,
+          storeId: storeObjectId,
+          action: 'STAFF_CREATED',
+          entity: 'User',
+          entityId: createdUser._id,
+          after: formatted,
+        });
+      }
+
+      return formatted;
+    },
+
+    /**
+     * Toggles or sets active status for a staff user in the current store (blocks self-deactivation).
+     */
+    async toggleStaffStatus({ storeId, staffId, isActive, actor = null }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const staffObjectId = new mongoose.Types.ObjectId(String(staffId));
+
+      const user = await UserModel.findOne({
+        _id: staffObjectId,
+        storeIds: storeObjectId,
+      });
+
+      if (!user) {
+        throw new AppError('Staff member not found in this store.', 404);
+      }
+
+      const nextIsActive = typeof isActive === 'boolean' ? isActive : !user.isActive;
+      const actorId = actor?._id || actor?.id;
+      if (actorId && String(actorId) === String(user._id) && nextIsActive === false) {
+        throw new AppError('You cannot deactivate your own account.', 400);
+      }
+
+      const before = { isActive: Boolean(user.isActive) };
+      user.isActive = nextIsActive;
+      await user.save();
+
+      const formatted = formatStaffMember(user);
+
+      if (AuditService?.log) {
+        await AuditService.log({
+          actor,
+          storeId: storeObjectId,
+          action: 'STAFF_STATUS_CHANGED',
+          entity: 'User',
+          entityId: user._id,
+          before,
+          after: { isActive: nextIsActive },
+        });
+      }
+
+      return formatted;
+    },
+  };
+}
+
+const settingsService = createSettingsService();
+export default settingsService;
+
