@@ -43,6 +43,26 @@ export const settingsController = {
   },
 
   /**
+   * PUT /api/settings/preferences
+   */
+  async updatePreferences(req, res, next) {
+    try {
+      const data = await settingsService.updatePreferences({
+        storeId: req.storeId,
+        payload: req.body,
+        actor: req.user,
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Store preferences updated successfully.',
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * GET /api/settings/staff
    */
   async listStaff(req, res, next) {

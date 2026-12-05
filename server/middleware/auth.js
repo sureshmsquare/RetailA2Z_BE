@@ -38,7 +38,10 @@ export async function authenticate(req, res, next) {
     }
 
     // Always fetch fresh user from database on every request
-    const user = await User.findById(decoded.id).populate('storeIds', 'name address gstin timezone isActive lowStockAlert');
+    const user = await User.findById(decoded.id).populate(
+      'storeIds',
+      'name address gstin timezone isActive lowStockAlert allowNegativeStock taxSettings paymentModes notifications'
+    );
 
     if (!user) {
       return res.status(401).json({

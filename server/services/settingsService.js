@@ -51,6 +51,20 @@ export function formatCompanySettings(storeDoc) {
     currency: storeDoc.currency || 'INR',
     lowStockAlert: storeDoc.lowStockAlert ?? 5,
     allowNegativeStock: Boolean(storeDoc.allowNegativeStock),
+    taxSettings: {
+      defaultTaxRate: storeDoc.taxSettings?.defaultTaxRate ?? 18,
+      isTaxInclusive: storeDoc.taxSettings?.isTaxInclusive ?? true,
+    },
+    paymentModes: {
+      cash: storeDoc.paymentModes?.cash ?? true,
+      upi: storeDoc.paymentModes?.upi ?? true,
+      card: storeDoc.paymentModes?.card ?? true,
+      credit: storeDoc.paymentModes?.credit ?? true,
+    },
+    notifications: {
+      creditAlerts: storeDoc.notifications?.creditAlerts ?? true,
+      overdueAlerts: storeDoc.notifications?.overdueAlerts ?? true,
+    },
     timezone: storeDoc.timezone || 'Asia/Kolkata',
     updatedAt: storeDoc.updatedAt || null,
   };
@@ -130,6 +144,99 @@ export function createSettingsService({
           actor,
           storeId: storeObjectId,
           action: 'UPDATE_COMPANY_SETTINGS',
+          entity: 'Store',
+          entityId: storeDoc._id,
+          before,
+          after,
+        });
+      }
+
+      return after;
+    },
+
+    /**
+     * Updates store operational preferences (tax, billing, stock behavior, notifications).
+     */
+    async updatePreferences({ storeId, payload = {}, actor = null }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const storeDoc = await StoreModel.findById(storeObjectId);
+      if (!storeDoc) {
+        throw new AppError('Store not found', 404);
+      }
+
+      const before = formatCompanySettings(storeDoc);
+
+      if (
+        payload.lowStockAlert !== undefined &&
+        payload.lowStockAlert !== null &&
+        payload.lowStockAlert !== ''
+      ) {
+        storeDoc.lowStockAlert = Math.max(0, Math.round(Number(payload.lowStockAlert)));
+      }
+      if (payload.allowNegativeStock !== undefined && payload.allowNegativeStock !== null) {
+        storeDoc.allowNegativeStock = Boolean(payload.allowNegativeStock);
+      }
+
+      if (payload.taxSettings && typeof payload.taxSettings === 'object') {
+        const currentTax = storeDoc.taxSettings || {};
+        storeDoc.taxSettings = {
+          defaultTaxRate:
+            payload.taxSettings.defaultTaxRate !== undefined &&
+            payload.taxSettings.defaultTaxRate !== null &&
+            payload.taxSettings.defaultTaxRate !== ''
+              ? Number(payload.taxSettings.defaultTaxRate)
+              : currentTax.defaultTaxRate ?? 18,
+          isTaxInclusive:
+            payload.taxSettings.isTaxInclusive !== undefined
+              ? Boolean(payload.taxSettings.isTaxInclusive)
+              : currentTax.isTaxInclusive ?? true,
+        };
+      }
+
+      if (payload.paymentModes && typeof payload.paymentModes === 'object') {
+        const currentModes = storeDoc.paymentModes || {};
+        storeDoc.paymentModes = {
+          cash:
+            payload.paymentModes.cash !== undefined
+              ? Boolean(payload.paymentModes.cash)
+              : currentModes.cash ?? true,
+          upi:
+            payload.paymentModes.upi !== undefined
+              ? Boolean(payload.paymentModes.upi)
+              : currentModes.upi ?? true,
+          card:
+            payload.paymentModes.card !== undefined
+              ? Boolean(payload.paymentModes.card)
+              : currentModes.card ?? true,
+          credit:
+            payload.paymentModes.credit !== undefined
+              ? Boolean(payload.paymentModes.credit)
+              : currentModes.credit ?? true,
+        };
+      }
+
+      if (payload.notifications && typeof payload.notifications === 'object') {
+        const currentNotif = storeDoc.notifications || {};
+        storeDoc.notifications = {
+          creditAlerts:
+            payload.notifications.creditAlerts !== undefined
+              ? Boolean(payload.notifications.creditAlerts)
+              : currentNotif.creditAlerts ?? true,
+          overdueAlerts:
+            payload.notifications.overdueAlerts !== undefined
+              ? Boolean(payload.notifications.overdueAlerts)
+              : currentNotif.overdueAlerts ?? true,
+        };
+      }
+
+      await storeDoc.save();
+      const after = formatCompanySettings(storeDoc);
+
+      if (AuditService?.log) {
+        await AuditService.log({
+          actor,
+          storeId: storeObjectId,
+          action: 'UPDATE_STORE_PREFERENCES',
           entity: 'Store',
           entityId: storeDoc._id,
           before,
