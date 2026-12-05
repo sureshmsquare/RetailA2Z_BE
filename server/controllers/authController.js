@@ -1,7 +1,16 @@
 import bcrypt from 'bcryptjs';
 import User, { USER_ROLES } from '../models/User.js';
-import { generateToken } from '../utils/tokens.js';
+import { generateToken, SESSION_TIMEOUT_MS } from '../utils/tokens.js';
 import auditService from '../services/auditService.js';
+
+function getAuthCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: SESSION_TIMEOUT_MS,
+  };
+}
 
 export const authController = {
   /**
@@ -84,8 +93,12 @@ export const authController = {
       user.lastLoginAt = new Date();
       await user.save({ validateBeforeSave: false });
 
-      // Generate JWT (sliding session, 30m default)
+      // Generate JWT (sliding session, 60m / 1h default)
       const token = generateToken(user);
+
+      if (typeof res.cookie === 'function') {
+        res.cookie('token', token, getAuthCookieOptions());
+      }
 
       // Format response stores: [{ id, name }]
       const stores = (user.storeIds || [])
@@ -121,7 +134,11 @@ export const authController = {
    */
   async logout(req, res) {
     if (res.clearCookie) {
-      res.clearCookie('token');
+      res.clearCookie('token', {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+      });
     }
     return res.status(200).json({
       success: true,
@@ -166,6 +183,10 @@ export const authController = {
   async refresh(req, res) {
     const user = req.user;
     const freshToken = generateToken(user);
+
+    if (typeof res.cookie === 'function') {
+      res.cookie('token', freshToken, getAuthCookieOptions());
+    }
 
     const stores = (user.storeIds || []).map((s) => ({
       id: s._id ? s._id.toString() : s.toString(),
