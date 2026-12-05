@@ -188,9 +188,110 @@ export const validateToggleStaffStatus = [
     .customSanitizer((val) => val === true || val === 'true'),
 ];
 
+const booleanValidator = (fieldLabel) => (val) => {
+  if (typeof val === 'boolean' || val === 'true' || val === 'false') return true;
+  throw new Error(`${fieldLabel} must be a boolean`);
+};
+
+const toBoolean = (val) => val === true || val === 'true';
+
+export const validateUpdatePreferences = [
+  body('lowStockAlert')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (val === undefined || val === null || val === '') return true;
+      const num = Number(val);
+      if (!Number.isInteger(num) || num < 0) {
+        throw new Error('Low stock alert must be a non-negative whole number');
+      }
+      return true;
+    })
+    .customSanitizer((val) => (val === undefined || val === null || val === '' ? 5 : Number(val))),
+
+  body('allowNegativeStock')
+    .optional({ nullable: true })
+    .custom(booleanValidator('allowNegativeStock'))
+    .customSanitizer(toBoolean),
+
+  body('taxSettings')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error('taxSettings must be an object');
+      }
+      return true;
+    }),
+
+  body('taxSettings.defaultTaxRate')
+    .optional({ nullable: true })
+    .custom((val) => {
+      const num = Number(val);
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        throw new Error('Default tax rate must be between 0 and 100');
+      }
+      return true;
+    })
+    .customSanitizer((val) => Number(val)),
+
+  body('taxSettings.isTaxInclusive')
+    .optional({ nullable: true })
+    .custom(booleanValidator('isTaxInclusive'))
+    .customSanitizer(toBoolean),
+
+  body('paymentModes')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error('paymentModes must be an object');
+      }
+      return true;
+    }),
+
+  body('paymentModes.cash')
+    .optional({ nullable: true })
+    .custom(booleanValidator('paymentModes.cash'))
+    .customSanitizer(toBoolean),
+
+  body('paymentModes.upi')
+    .optional({ nullable: true })
+    .custom(booleanValidator('paymentModes.upi'))
+    .customSanitizer(toBoolean),
+
+  body('paymentModes.card')
+    .optional({ nullable: true })
+    .custom(booleanValidator('paymentModes.card'))
+    .customSanitizer(toBoolean),
+
+  body('paymentModes.credit')
+    .optional({ nullable: true })
+    .custom(booleanValidator('paymentModes.credit'))
+    .customSanitizer(toBoolean),
+
+  body('notifications')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error('notifications must be an object');
+      }
+      return true;
+    }),
+
+  body('notifications.creditAlerts')
+    .optional({ nullable: true })
+    .custom(booleanValidator('notifications.creditAlerts'))
+    .customSanitizer(toBoolean),
+
+  body('notifications.overdueAlerts')
+    .optional({ nullable: true })
+    .custom(booleanValidator('notifications.overdueAlerts'))
+    .customSanitizer(toBoolean),
+];
+
 export default {
   validateUpdateCompanySettings,
+  validateUpdatePreferences,
   validateCreateStaff,
+  validateUpdateStaff,
   validateToggleStaffStatus,
 };
 

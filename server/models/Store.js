@@ -87,6 +87,45 @@ const storeSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    taxSettings: {
+      defaultTaxRate: {
+        type: Number,
+        default: 18,
+        min: [0, 'Default tax rate cannot be negative'],
+      },
+      isTaxInclusive: {
+        type: Boolean,
+        default: true,
+      },
+    },
+    paymentModes: {
+      cash: {
+        type: Boolean,
+        default: true,
+      },
+      upi: {
+        type: Boolean,
+        default: true,
+      },
+      card: {
+        type: Boolean,
+        default: true,
+      },
+      credit: {
+        type: Boolean,
+        default: true,
+      },
+    },
+    notifications: {
+      creditAlerts: {
+        type: Boolean,
+        default: true,
+      },
+      overdueAlerts: {
+        type: Boolean,
+        default: true,
+      },
+    },
     isActive: {
       type: Boolean,
       default: true,

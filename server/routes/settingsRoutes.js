@@ -4,6 +4,7 @@ import { authenticate, authorize, requireStoreAccess } from '../middleware/auth.
 import { validate } from '../middleware/validate.js';
 import {
   validateUpdateCompanySettings,
+  validateUpdatePreferences,
   validateCreateStaff,
   validateUpdateStaff,
   validateToggleStaffStatus,
@@ -23,6 +24,14 @@ router.put(
   validateUpdateCompanySettings,
   validate,
   settingsController.updateCompanySettings
+);
+
+// PUT /api/settings/preferences
+router.put(
+  '/preferences',
+  validateUpdatePreferences,
+  validate,
+  settingsController.updatePreferences
 );
 
 // GET /api/settings/staff
