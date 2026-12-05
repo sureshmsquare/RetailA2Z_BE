@@ -1,9 +1,23 @@
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import Store from '../models/Store.js';
-import User from '../models/User.js';
+import User, { MODULE_PERMISSIONS } from '../models/User.js';
 import auditService from './auditService.js';
 import { AppError } from '../utils/AppError.js';
+
+function normalizePermissionsList(permissions) {
+  if (!Array.isArray(permissions)) return [];
+  const seen = new Set();
+  const valid = [];
+  for (const p of permissions) {
+    const clean = String(p || '').trim().toLowerCase();
+    if (MODULE_PERMISSIONS.includes(clean) && !seen.has(clean)) {
+      seen.add(clean);
+      valid.push(clean);
+    }
+  }
+  return valid;
+}
 
 export function formatStaffMember(userDoc) {
   if (!userDoc) return null;
@@ -13,6 +27,7 @@ export function formatStaffMember(userDoc) {
     email: userDoc.email || '',
     role: userDoc.role,
     isActive: Boolean(userDoc.isActive),
+    permissions: Array.isArray(userDoc.permissions) ? userDoc.permissions : [],
   };
 }
 
@@ -131,7 +146,7 @@ export function createSettingsService({
     async listStaff({ storeId }) {
       const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
       const users = await UserModel.find({ storeIds: storeObjectId })
-        .select('name email role isActive createdAt')
+        .select('name email role isActive permissions createdAt')
         .sort({ createdAt: 1, name: 1 })
         .lean();
 
@@ -147,6 +162,7 @@ export function createSettingsService({
       const normalizedEmail = String(payload.email || '').trim().toLowerCase();
       const role = String(payload.role || '').trim().toLowerCase();
       const password = String(payload.password || '');
+      const permissions = normalizePermissionsList(payload.permissions);
 
       const existing = await UserModel.findOne({ email: normalizedEmail })
         .select('_id')
@@ -165,6 +181,7 @@ export function createSettingsService({
           email: normalizedEmail,
           passwordHash,
           role,
+          permissions,
           storeIds: [storeObjectId],
           isActive: true,
           createdBy: actor?._id || actor?.id || null,
@@ -190,6 +207,61 @@ export function createSettingsService({
       }
 
       return formatted;
+    },
+
+    /**
+     * Updates an existing staff user's name, role, and permissions (blocks self role-change).
+     */
+    async updateStaff({ storeId, staffId, payload = {}, actor = null }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const staffObjectId = new mongoose.Types.ObjectId(String(staffId));
+
+      const user = await UserModel.findOne({
+        _id: staffObjectId,
+        storeIds: storeObjectId,
+      });
+
+      if (!user) {
+        throw new AppError('Staff member not found in this store.', 404);
+      }
+
+      const nextName =
+        payload.name !== undefined ? String(payload.name || '').trim() : user.name;
+      const nextRole =
+        payload.role !== undefined ? String(payload.role || '').trim().toLowerCase() : user.role;
+      const nextPermissions =
+        payload.permissions !== undefined
+          ? normalizePermissionsList(payload.permissions)
+          : Array.isArray(user.permissions)
+            ? user.permissions
+            : [];
+
+      const actorId = actor?._id || actor?.id;
+      if (actorId && String(actorId) === String(user._id) && nextRole !== user.role) {
+        throw new AppError('You cannot change your own role.', 400);
+      }
+
+      const before = formatStaffMember(user);
+      user.name = nextName;
+      user.role = nextRole;
+      user.permissions = nextPermissions;
+      await user.save();
+
+      const after = formatStaffMember(user);
+
+      if (AuditService?.log) {
+        await AuditService.log({
+          actor,
+          storeId: storeObjectId,
+          action: 'STAFF_UPDATED',
+          entity: 'User',
+          entityId: user._id,
+          before,
+          after,
+        });
+      }
+
+      return after;
     },
 
     /**

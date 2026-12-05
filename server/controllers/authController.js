@@ -117,6 +117,7 @@ export const authController = {
           email: user.email,
           mobile: user.mobile,
           role: user.role,
+          permissions: Array.isArray(user.permissions) ? user.permissions : [],
           stores,
         },
       });
@@ -169,6 +170,7 @@ export const authController = {
         email: user.email,
         mobile: user.mobile,
         role: user.role,
+        permissions: Array.isArray(user.permissions) ? user.permissions : [],
         isActive: user.isActive,
         lastLoginAt: user.lastLoginAt,
         stores,
@@ -202,6 +204,7 @@ export const authController = {
         email: user.email,
         mobile: user.mobile,
         role: user.role,
+        permissions: Array.isArray(user.permissions) ? user.permissions : [],
         stores,
       },
     });

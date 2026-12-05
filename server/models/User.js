@@ -6,6 +6,15 @@ export const USER_ROLES = Object.freeze({
   COLLECTIONS: 'collections',
 });
 
+export const MODULE_PERMISSIONS = Object.freeze([
+  'billing',
+  'inventory',
+  'sales',
+  'customers',
+  'reports',
+  'settings',
+]);
+
 const userSchema = new mongoose.Schema(
   {
     name: {
@@ -37,6 +46,10 @@ const userSchema = new mongoose.Schema(
       },
       default: USER_ROLES.SALESMAN,
       required: true,
+    },
+    permissions: {
+      type: [String],
+      default: [],
     },
     storeIds: [
       {
