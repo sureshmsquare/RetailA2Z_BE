@@ -19,6 +19,10 @@ const importRowSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    warnings: {
+      type: [String],
+      default: [],
+    },
     approved: {
       type: Boolean,
       default: false,
@@ -33,6 +37,12 @@ const importBatchSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Store',
       required: true,
+      index: true,
+    },
+    entityType: {
+      type: String,
+      enum: ['item', 'customer'],
+      default: 'item',
       index: true,
     },
     sourceName: {
@@ -80,6 +90,7 @@ const importBatchSchema = new mongoose.Schema(
 );
 
 importBatchSchema.index({ storeId: 1, createdAt: -1 });
+importBatchSchema.index({ storeId: 1, entityType: 1, createdAt: -1 });
 
 const ImportBatch = mongoose.model('ImportBatch', importBatchSchema);
 export default ImportBatch;

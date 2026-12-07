@@ -11,7 +11,7 @@ import { AppError } from '../utils/AppError.js';
 import { toPaise } from '../utils/money.js';
 import auditService from './auditService.js';
 
-function parseCleanNumber(raw, { stripPercent = false } = {}) {
+export function parseCleanNumber(raw, { stripPercent = false } = {}) {
   if (typeof raw === 'number') {
     return raw;
   }
@@ -98,7 +98,7 @@ function normalizeRowKeys(rawRow) {
 /**
  * Extracts raw row objects from CSV or XLSX buffer.
  */
-async function parseFileBuffer(file) {
+export async function parseFileBuffer(file) {
   const ext = path.extname(file.originalname).toLowerCase();
   const rows = [];
 
@@ -553,6 +553,7 @@ export const importService = {
     // Create ImportBatch
     const batch = new ImportBatch({
       storeId,
+      entityType: 'item',
       sourceName: sourceInfo.sourceName || file.originalname,
       sourceVersion: sourceInfo.sourceVersion || '',
       sourceDate: sourceInfo.sourceDate ? new Date(sourceInfo.sourceDate) : new Date(),
@@ -601,7 +602,9 @@ export const importService = {
    * Retrieves single import batch.
    */
   async getImportBatch({ storeId, batchId, session = null }) {
-    const batch = await ImportBatch.findOne(scopeToStore({ _id: batchId }, storeId)).session(session || null);
+    const batch = await ImportBatch.findOne(
+      scopeToStore({ _id: batchId, entityType: { $ne: 'customer' } }, storeId)
+    ).session(session || null);
     if (!batch) {
       throw new AppError('Import batch not found', 404);
     }
@@ -616,7 +619,9 @@ export const importService = {
    * Error rows stay in the batch with their reasons.
    */
   async approveImport({ storeId, actor, batchId, options = {}, session = null }) {
-    const batch = await ImportBatch.findOne(scopeToStore({ _id: batchId }, storeId)).session(session || null);
+    const batch = await ImportBatch.findOne(
+      scopeToStore({ _id: batchId, entityType: { $ne: 'customer' } }, storeId)
+    ).session(session || null);
     if (!batch) {
       throw new AppError('Import batch not found', 404);
     }
@@ -844,7 +849,9 @@ export const importService = {
    * Cancels a staged import batch.
    */
   async cancelImport({ storeId, actor, batchId, session = null }) {
-    const batch = await ImportBatch.findOne(scopeToStore({ _id: batchId }, storeId)).session(session || null);
+    const batch = await ImportBatch.findOne(
+      scopeToStore({ _id: batchId, entityType: { $ne: 'customer' } }, storeId)
+    ).session(session || null);
     if (!batch) {
       throw new AppError('Import batch not found', 404);
     }

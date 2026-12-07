@@ -280,3 +280,23 @@ export const validateLookupCustomer = [
     .notEmpty()
     .withMessage('Mobile query parameter is required'),
 ];
+
+export const validateCustomerImportBatchId = [
+  param('batchId')
+    .custom(isValidObjectId)
+    .withMessage('Invalid import batch ID'),
+];
+
+export const validateApproveCustomerImport = [
+  ...validateCustomerImportBatchId,
+  body().custom((val) => {
+    if (!val.allValid && (!Array.isArray(val.rowNumbers) || val.rowNumbers.length === 0)) {
+      throw new Error("Either 'allValid: true' or a non-empty 'rowNumbers' array must be provided.");
+    }
+    return true;
+  }),
+];
+
+export const validateCancelCustomerImport = [
+  ...validateCustomerImportBatchId,
+];

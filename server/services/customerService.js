@@ -117,6 +117,57 @@ export async function generateUniqueCustomerCode(storeId, session = null) {
   return `CUS-${Date.now().toString().slice(-5)}`;
 }
 
+export const MAX_CUSTOMERS_PER_MOBILE = 2;
+
+/**
+ * Enforces the store-scoped duplicate mobile policy across ALL customers (active + inactive):
+ * - 0 existing: allowed
+ * - 1 existing: throws 409 DUPLICATE_MOBILE warning unless confirmDuplicate is true
+ * - 2+ existing: hard-blocks with 409 DUPLICATE_MOBILE_LIMIT regardless of confirmDuplicate
+ */
+export async function assertCustomerMobileCapacity({
+  storeId,
+  normalizedMobile,
+  excludeCustomerId = null,
+  confirmDuplicate = false,
+  session = null,
+}) {
+  const query = { normalizedMobile };
+  if (excludeCustomerId) {
+    query._id = { $ne: excludeCustomerId };
+  }
+
+  const existingCustomers = await Customer.find(scopeToStore(query, storeId))
+    .sort({ createdAt: 1 })
+    .lean()
+    .session(session || null);
+
+  if (existingCustomers.length >= MAX_CUSTOMERS_PER_MOBILE) {
+    throw new AppError(
+      `Maximum ${MAX_CUSTOMERS_PER_MOBILE} customers are allowed with the same mobile number in this store.`,
+      409,
+      {
+        code: 'DUPLICATE_MOBILE_LIMIT',
+        duplicates: existingCustomers.map((d) => formatCustomerForResponse(d)),
+      }
+    );
+  }
+
+  if (existingCustomers.length > 0 && !confirmDuplicate) {
+    throw new AppError(
+      'A customer with this mobile number already exists in this store.',
+      409,
+      {
+        code: 'DUPLICATE_MOBILE',
+        warning: 'DUPLICATE_MOBILE',
+        duplicates: existingCustomers.map((d) => formatCustomerForResponse(d)),
+      }
+    );
+  }
+
+  return existingCustomers;
+}
+
 /**
  * Customer Service - All business rules and DB queries for Customer Master.
  * Every query is scoped to storeId via scopeToStore.
@@ -125,8 +176,9 @@ export const customerService = {
   /**
    * Creates a new customer record.
    * - Scoped to storeId (body storeId is ignored).
-   * - Normalizes mobile and checks for duplicates within this store.
-   * - If duplicate normalized_mobile exists and confirmDuplicate is not true, returns 409 DUPLICATE_MOBILE warning.
+   * - Normalizes mobile and checks duplicates across all customers (active + inactive) in this store.
+   * - If 1 duplicate exists and confirmDuplicate is not true, returns 409 DUPLICATE_MOBILE warning.
+   * - If 2 or more customers already share the mobile, blocks with 409 DUPLICATE_MOBILE_LIMIT.
    * - Sales staff cannot enable credit: credit fields are forced to "No credit".
    * - Only Store Admin can configure initial credit terms.
    */
@@ -149,25 +201,18 @@ export const customerService = {
       throw new AppError('Enter a valid 15-character GSTIN (e.g. 27AAAAA0000A1Z5)', 400);
     }
 
-    // Check for existing customer with the same normalizedMobile in this store
-    const duplicates = await Customer.find(
-      scopeToStore({ normalizedMobile }, storeId)
-    )
-      .lean()
-      .session(session || null);
+    const isConfirmed =
+      data.confirm_duplicate === true ||
+      data.confirmDuplicate === true ||
+      data.confirm_duplicate === 'true' ||
+      data.confirmDuplicate === 'true';
 
-    const isConfirmed = Boolean(data.confirm_duplicate || data.confirmDuplicate);
-
-    if (duplicates.length > 0 && !isConfirmed) {
-      throw new AppError(
-        'A customer with this mobile number already exists in this store.',
-        409,
-        {
-          warning: 'DUPLICATE_MOBILE',
-          duplicates: duplicates.map((d) => formatCustomerForResponse(d)),
-        }
-      );
-    }
+    await assertCustomerMobileCapacity({
+      storeId,
+      normalizedMobile,
+      confirmDuplicate: isConfirmed,
+      session,
+    });
 
     // Determine credit settings based on role
     // Sales staff (and non-admins) can NEVER enable credit; credit fields are forced to "No credit"
@@ -491,31 +536,15 @@ export const customerService = {
         throw new AppError('Enter a valid 10-digit mobile number', 400);
       }
 
-      // If mobile number changed, check for duplicates in the same store
+      // If mobile number changed, check capacity across all customers (active + inactive) in this store
       if (normalizedMobile !== customer.normalizedMobile) {
-        const existingDuplicates = await Customer.find(
-          scopeToStore({ _id: { $ne: customer._id }, normalizedMobile }, storeId)
-        )
-          .select('name mobile normalizedMobile locality businessName creditEnabled')
-          .lean()
-          .session(session || null);
-
-        if (existingDuplicates.length > 0 && !confirmDuplicate) {
-          const err = new AppError(
-            'A customer with this mobile number already exists in this store.',
-            409
-          );
-          err.warning = 'DUPLICATE_MOBILE';
-          err.duplicates = existingDuplicates.map((d) => ({
-            id: String(d._id),
-            name: d.name,
-            mobile: d.mobile,
-            locality: d.locality || '',
-            businessName: d.businessName || '',
-            creditTermsLabel: d.creditEnabled ? 'Credit customer' : 'No credit',
-          }));
-          throw err;
-        }
+        await assertCustomerMobileCapacity({
+          storeId,
+          normalizedMobile,
+          excludeCustomerId: customer._id,
+          confirmDuplicate,
+          session,
+        });
       }
 
       customer.mobile = cleanMobile;
