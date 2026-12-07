@@ -423,8 +423,8 @@ export async function postDraftBill({
       const item = line.itemId ? itemsMap.get(String(line.itemId)) : null;
       const taxRate =
         line.taxRatePercent !== undefined &&
-        line.taxRatePercent !== null &&
-        Number(line.taxRatePercent) > 0
+          line.taxRatePercent !== null &&
+          Number(line.taxRatePercent) > 0
           ? Number(line.taxRatePercent)
           : Number(item?.tax?.taxRatePercent ?? line.taxRatePercent ?? 0) || 0;
 

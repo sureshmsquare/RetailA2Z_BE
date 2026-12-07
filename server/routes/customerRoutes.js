@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import customerController from '../controllers/customerController.js';
-import { authenticate, authorize, requireStoreAccess } from '../middleware/auth.js';
+import { authenticate, authorize, requireStoreAccess, requirePermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import upload from '../middleware/upload.js';
 import {
@@ -16,8 +16,8 @@ import {
 
 const router = Router();
 
-// All customer endpoints require authenticated user and verified store access
-router.use(authenticate, requireStoreAccess);
+// All customer endpoints require authenticated user, verified store access, and customers permission (admins bypass)
+router.use(authenticate, requireStoreAccess, requirePermission('customers'));
 
 // 1. Mobile lookup suggestions (Admin, Salesman, Collections) - MUST be defined BEFORE /:id
 router.get(

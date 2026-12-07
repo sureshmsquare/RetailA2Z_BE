@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import inventoryController from '../controllers/inventoryController.js';
-import { authenticate, authorize, requireStoreAccess } from '../middleware/auth.js';
+import { authenticate, authorize, requireStoreAccess, requirePermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import {
   validateListInventory,
@@ -10,8 +10,13 @@ import {
 
 const router = Router();
 
-// All inventory routes require authenticated user, verified store access, and admin role
-router.use(authenticate, requireStoreAccess, authorize('admin'));
+// All inventory routes require authenticated user, verified store access, valid role, and inventory permission (admins bypass)
+router.use(
+  authenticate,
+  requireStoreAccess,
+  authorize('admin', 'salesman', 'collections'),
+  requirePermission('inventory')
+);
 
 // GET /api/inventory
 router.get('/', validateListInventory, validate, inventoryController.listInventory);

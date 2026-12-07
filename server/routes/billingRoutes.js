@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticate, requireStoreAccess, authorize } from '../middleware/auth.js';
+import { authenticate, requireStoreAccess, authorize, requirePermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import billingController from '../controllers/billingController.js';
 import {
@@ -25,7 +25,12 @@ const router = express.Router();
  * Allowed roles: "admin", "salesman".
  * Collections role receives 403 Forbidden.
  */
-router.use(authenticate, requireStoreAccess, authorize('admin', 'salesman'));
+router.use(
+  authenticate,
+  requireStoreAccess,
+  authorize('admin', 'salesman'),
+  requirePermission('billing')
+);
 
 // Fixed paths (defined BEFORE /:id to prevent route collisions)
 router.get('/items/search', validateItemSearch, validate, billingController.searchItems);

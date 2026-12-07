@@ -11,7 +11,8 @@ import { toRupees } from '../utils/money.js';
 import { paginateQuery } from '../utils/pagination.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { computeLineAmount, computeTotals } from '../utils/billTotals.js';
-import { parseEntryText } from './billEntryParser.js';
+import { parseSmartList } from '../utils/smartListParser.js';
+import { classifySearchCandidates } from '../utils/fuzzyMatcher.js';
 import { getCreditProfile, getCustomerCredit } from './customerCreditAdapter.js';
 import { evaluateDraft } from './billValidationService.js';
 import { stockService } from './stockService.js';
@@ -258,6 +259,255 @@ function buildSpecText(item) {
   return [item.classSeries, item.size, item.length, item.variant].filter(Boolean).join(' ').trim();
 }
 
+function buildAtlasSearchPipeline(storeObjectId, searchText) {
+  return [
+    {
+      $search: {
+        index: 'default',
+        compound: {
+          should: [
+            {
+              text: {
+                query: searchText,
+                path: ['name', 'classSeries', 'size', 'variant'],
+                fuzzy: {
+                  maxEdits: 2,
+                  prefixLength: 1,
+                  maxExpansions: 50,
+                },
+              },
+            },
+            {
+              text: {
+                query: searchText,
+                path: 'productCode',
+                fuzzy: {
+                  maxEdits: 1,
+                  prefixLength: 1,
+                  maxExpansions: 20,
+                },
+              },
+            },
+          ],
+          minimumShouldMatch: 1,
+        },
+      },
+    },
+    {
+      $match: {
+        storeId: storeObjectId,
+        status: 'active',
+        sellingPricePaise: { $ne: null },
+      },
+    },
+    {
+      $addFields: {
+        searchScore: { $meta: 'searchScore' },
+      },
+    },
+    {
+      $limit: 15,
+    },
+  ];
+}
+
+async function execItemFind(filter, session = null) {
+  const q = Item.find(filter);
+  const withSession = session && typeof q.session === 'function' ? q.session(session) : q;
+  return typeof withSession.lean === 'function' ? withSession.lean() : withSession;
+}
+
+async function hasReadyAtlasSearchIndex() {
+  try {
+    const col = Item.collection;
+    if (!col || typeof col.listSearchIndexes !== 'function') {
+      return false;
+    }
+    const isStubbed = Object.prototype.hasOwnProperty.call(col, 'listSearchIndexes');
+    const isConnected = Item.db?.readyState === 1 || mongoose.connection.readyState === 1;
+    if (!isStubbed && !isConnected) {
+      return false;
+    }
+    const indexes = await col.listSearchIndexes('default').toArray();
+    return (
+      Array.isArray(indexes) &&
+      indexes.some((idx) => idx.queryable !== false && idx.status !== 'FAILED')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function resolveSmartSearchCandidates({ storeObjectId, queryName, session, catalogCache }) {
+  const cleanName = String(queryName || '').trim();
+  if (!cleanName) {
+    return { state: 'none', items: [] };
+  }
+
+  // 1. Exact productCode match (unique code per store stays auto-matched 'perfect')
+  const exactCodeItems = await execItemFind(
+    scopeToStore(
+      {
+        status: 'active',
+        sellingPricePaise: { $ne: null },
+        productCode: new RegExp(`^${escapeRegex(cleanName)}$`, 'i'),
+      },
+      storeObjectId
+    ),
+    session
+  );
+  if (Array.isArray(exactCodeItems) && exactCodeItems.length === 1) {
+    return { state: 'perfect', items: exactCodeItems };
+  }
+  if (Array.isArray(exactCodeItems) && exactCodeItems.length > 1) {
+    return { state: 'multiple', items: exactCodeItems };
+  }
+
+  // 2. MongoDB Atlas Fuzzy Search ($search)
+  let searchCandidates = [];
+  let searchErrored = false;
+  try {
+    const pipeline = buildAtlasSearchPipeline(storeObjectId, cleanName);
+    const aggQuery = Item.aggregate(pipeline);
+    searchCandidates = await (
+      session && typeof aggQuery?.session === 'function'
+        ? aggQuery.session(session)
+        : aggQuery
+    );
+  } catch {
+    searchErrored = true;
+    searchCandidates = [];
+  }
+
+  if (Array.isArray(searchCandidates) && searchCandidates.length > 0) {
+    const classified = classifySearchCandidates(searchCandidates, cleanName, 10);
+    if (classified.state !== 'none') {
+      return classified;
+    }
+    return {
+      state: searchCandidates.length === 1 ? 'perfect' : 'multiple',
+      items: searchCandidates.slice(0, 10),
+    };
+  }
+
+  // 3. Fallback when Atlas Search index is unavailable/unindexed or $search is unsupported (e.g. local/tests)
+  if (!searchErrored && catalogCache.indexReady === null) {
+    catalogCache.indexReady = await hasReadyAtlasSearchIndex();
+  }
+  if (searchErrored || !catalogCache.indexReady) {
+    if (catalogCache.items === null) {
+      catalogCache.items = await execItemFind(
+        scopeToStore(
+          {
+            status: 'active',
+            sellingPricePaise: { $ne: null },
+          },
+          storeObjectId
+        ),
+        session
+      );
+    }
+    return classifySearchCandidates(catalogCache.items || [], cleanName, 10);
+  }
+
+  return { state: 'none', items: [] };
+}
+
+function formatSmartItemOption(item, stockMap, userRole) {
+  const idStr = item._id.toString();
+  const rawAvailable = stockMap[idStr];
+  const availableQty =
+    rawAvailable !== undefined && rawAvailable !== null && !isNaN(Number(rawAvailable))
+      ? Math.round(Number(rawAvailable) * 1000) / 1000
+      : null;
+
+  const option = {
+    id: idStr,
+    _id: idStr,
+    itemId: idStr,
+    productCode: item.productCode,
+    name: item.name,
+    specText: buildSpecText(item),
+    unitLabel: item.sellingUnit || 'PCS',
+    unitsPerPack: item.unitsPerPack || 1,
+    availableQty,
+    stock: {
+      availableBase: availableQty,
+      enough: availableQty !== null ? availableQty > 0 : false,
+    },
+  };
+
+  if (userRole === 'admin') {
+    option.rate = toRupees(item.sellingPricePaise);
+  }
+
+  return option;
+}
+
+function appendOrMergeMatchedLine(draft, item, entry) {
+  const requestedPack = entry.unitType === 'PACK' && Number(item.unitsPerPack || 1) > 1;
+  const effectiveUnitType = requestedPack ? 'PACK' : 'UNIT';
+  const unitsPerPack = effectiveUnitType === 'PACK' ? Number(item.unitsPerPack || 1) : 1;
+  const qty = Number(entry.qty) > 0 ? Number(entry.qty) : 1;
+  const quantityBase =
+    effectiveUnitType === 'PACK'
+      ? Math.round(qty * unitsPerPack * 1000) / 1000
+      : qty;
+  const amountPaise = computeLineAmount(quantityBase, item.sellingPricePaise);
+
+  const existingLine = draft.lines.find(
+    (l) =>
+      l.status === 'matched' &&
+      l.itemId &&
+      l.itemId.toString() === item._id.toString() &&
+      l.unitType === effectiveUnitType
+  );
+
+  if (existingLine) {
+    existingLine.quantity = Math.round((existingLine.quantity + qty) * 1000) / 1000;
+    existingLine.quantityBase =
+      existingLine.unitType === 'PACK'
+        ? Math.round(existingLine.quantity * unitsPerPack * 1000) / 1000
+        : existingLine.quantity;
+    existingLine.amountPaise = computeLineAmount(
+      existingLine.quantityBase,
+      existingLine.rateSnapshotPaise
+    );
+    return { merged: true, unitType: effectiveUnitType };
+  }
+
+  if (draft.lines.length >= billingConfig.MAX_LINES_PER_DRAFT) {
+    throw new AppError(
+      `Maximum limit of ${billingConfig.MAX_LINES_PER_DRAFT} lines per draft reached`,
+      400
+    );
+  }
+
+  draft.lines.push({
+    lineId: new mongoose.Types.ObjectId(),
+    status: 'matched',
+    itemId: item._id,
+    productCode: item.productCode,
+    itemName: item.name,
+    specText: buildSpecText(item),
+    unitType: effectiveUnitType,
+    unitsPerPack,
+    unitLabel: item.sellingUnit || 'PCS',
+    quantity: qty,
+    quantityBase,
+    rateSnapshotPaise: item.sellingPricePaise,
+    amountPaise,
+    taxRatePercent: Number(item.tax?.taxRatePercent) || 0,
+    unclearReason: null,
+    inputText: entry.inputText,
+    sourceKind: 'typed',
+    suggestions: [],
+    addedAt: new Date(),
+  });
+
+  return { merged: false, unitType: effectiveUnitType };
+}
+
 /**
  * Billing Service - All business logic and database queries for Bill Drafts.
  */
@@ -413,7 +663,8 @@ export const billingService = {
   },
 
   /**
-   * Parses entry text and resolves item codes against the database in ONE query.
+   * Parses raw natural/messy list entries using rule-based extraction + MongoDB Atlas Fuzzy Search ($search).
+   * Auto-adds 'perfect' matches directly to the draft, and returns 'multiple' options or 'none' items for modal resolution.
    */
   async parseAndAddLines({ storeId, actor, userRole, draftId, text, expectedVersion, session = null }) {
     const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
@@ -438,293 +689,155 @@ export const billingService = {
       }
     }
 
-    const entries = parseEntryText(text);
-
-    // Collect unique non-problem product codes
-    const codeCandidates = entries
-      .filter((e) => e.codeText && !e.problem)
-      .map((e) => e.codeText);
-
-    const uniqueCodes = [...new Set(codeCandidates)];
-
-    // Fetch matching items in ONE query
-    let itemsByCode = new Map();
-    if (uniqueCodes.length > 0) {
-      const codeRegexes = uniqueCodes.map((c) => new RegExp(`^${escapeRegex(c)}$`, 'i'));
-      const items = await Item.find(
-        scopeToStore({ productCode: { $in: codeRegexes } }, storeObjectId)
-      )
-        .session(session || null)
-        .lean();
-
-      for (const item of items) {
-        itemsByCode.set(item.productCode.toLowerCase(), item);
-      }
-    }
+    const entries = parseSmartList(text);
+    const catalogCache = { indexReady: null, items: null };
 
     let matchedCount = 0;
-    let unclearCount = 0;
+    let perfectCount = 0;
+    let multipleCount = 0;
+    let noneCount = 0;
     let mergedCount = 0;
 
+    const intermediateResults = [];
+    const candidateItemIds = new Set();
+
     for (const entry of entries) {
-      if (draft.lines.length >= billingConfig.MAX_LINES_PER_DRAFT) {
-        throw new AppError(`Maximum limit of ${billingConfig.MAX_LINES_PER_DRAFT} lines per draft reached`, 400);
-      }
+      const searchResult = await resolveSmartSearchCandidates({
+        storeObjectId,
+        queryName: entry.name,
+        session,
+        catalogCache,
+      });
 
-      // 1. Parser problem
-      if (entry.problem) {
-        unclearCount += 1;
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'unclear',
-          itemId: null,
-          productCode: entry.codeText || '',
-          itemName: '',
-          specText: '',
-          unitType: 'UNIT',
-          unitsPerPack: 1,
-          unitLabel: 'PCS',
-          quantity: entry.quantity && entry.quantity > 0 ? entry.quantity : 1,
-          quantityBase: entry.quantity && entry.quantity > 0 ? entry.quantity : 1,
-          rateSnapshotPaise: 0,
-          amountPaise: 0,
-          unclearReason: entry.problem,
+      if (searchResult.state === 'perfect' && searchResult.items.length === 1) {
+        const item = searchResult.items[0];
+        const { merged, unitType } = appendOrMergeMatchedLine(draft, item, entry);
+        perfectCount += 1;
+        matchedCount += 1;
+        if (merged) {
+          mergedCount += 1;
+        }
+        candidateItemIds.add(item._id.toString());
+        intermediateResults.push({
+          status: 'perfect',
           inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: [],
-          addedAt: new Date(),
+          name: entry.name,
+          qty: entry.qty,
+          unitType,
+          merged,
+          rawItem: item,
         });
-        continue;
-      }
-
-      // 2. Unit token problem
-      if (entry.unitToken !== 'UNIT' && entry.unitToken !== 'PACK') {
-        unclearCount += 1;
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'unclear',
-          itemId: null,
-          productCode: entry.codeText || '',
-          itemName: '',
-          specText: '',
-          unitType: 'UNIT',
-          unitsPerPack: 1,
-          unitLabel: 'PCS',
-          quantity: entry.quantity,
-          quantityBase: entry.quantity,
-          rateSnapshotPaise: 0,
-          amountPaise: 0,
-          unclearReason: 'invalid_unit',
+      } else if (searchResult.state === 'multiple' && searchResult.items.length > 1) {
+        multipleCount += 1;
+        for (const opt of searchResult.items) {
+          candidateItemIds.add(opt._id.toString());
+        }
+        intermediateResults.push({
+          status: 'multiple',
           inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: [],
-          addedAt: new Date(),
+          name: entry.name,
+          qty: entry.qty,
+          unitType: entry.unitType,
+          rawOptions: searchResult.items,
         });
-        continue;
-      }
-
-      const item = itemsByCode.get((entry.codeText || '').toLowerCase());
-
-      // 3. Item not found
-      if (!item) {
-        unclearCount += 1;
-        // Suggestions: up to 5 active and priced items whose productCode starts with or contains the codeText
-        const suggestions = await Item.find(
-          scopeToStore(
-            {
-              status: 'active',
-              sellingPricePaise: { $ne: null },
-              productCode: new RegExp(escapeRegex(entry.codeText || ''), 'i'),
-            },
-            storeObjectId
-          )
-        )
-          .session(session || null)
-          .limit(5)
-          .select('_id productCode name')
-          .lean();
-
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'unclear',
-          itemId: null,
-          productCode: entry.codeText || '',
-          itemName: '',
-          specText: '',
-          unitType: entry.unitToken,
-          unitsPerPack: 1,
-          unitLabel: 'PCS',
-          quantity: entry.quantity,
-          quantityBase: entry.quantity,
-          rateSnapshotPaise: 0,
-          amountPaise: 0,
-          unclearReason: 'not_found',
-          inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: suggestions.map((s) => ({
-            itemId: s._id,
-            productCode: s.productCode,
-            name: s.name,
-          })),
-          addedAt: new Date(),
-        });
-        continue;
-      }
-
-      // 4. Unpriced / draft item
-      if (item.status === 'draft' || item.sellingPricePaise === null || item.sellingPricePaise === undefined) {
-        unclearCount += 1;
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'unclear',
-          itemId: item._id,
-          productCode: item.productCode,
-          itemName: item.name,
-          specText: buildSpecText(item),
-          unitType: entry.unitToken,
-          unitsPerPack: item.unitsPerPack || 1,
-          unitLabel: item.sellingUnit || 'PCS',
-          quantity: entry.quantity,
-          quantityBase: entry.quantity,
-          rateSnapshotPaise: 0,
-          amountPaise: 0,
-          unclearReason: 'not_priced',
-          inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: [],
-          addedAt: new Date(),
-        });
-        continue;
-      }
-
-      // 5. Inactive item
-      if (item.status === 'inactive' || item.status !== 'active') {
-        unclearCount += 1;
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'unclear',
-          itemId: item._id,
-          productCode: item.productCode,
-          itemName: item.name,
-          specText: buildSpecText(item),
-          unitType: entry.unitToken,
-          unitsPerPack: item.unitsPerPack || 1,
-          unitLabel: item.sellingUnit || 'PCS',
-          quantity: entry.quantity,
-          quantityBase: entry.quantity,
-          rateSnapshotPaise: 0,
-          amountPaise: 0,
-          unclearReason: 'inactive',
-          inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: [],
-          addedAt: new Date(),
-        });
-        continue;
-      }
-
-      // 6. PACK validation
-      if (entry.unitToken === 'PACK' && (!item.unitsPerPack || item.unitsPerPack <= 1)) {
-        unclearCount += 1;
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'unclear',
-          itemId: item._id,
-          productCode: item.productCode,
-          itemName: item.name,
-          specText: buildSpecText(item),
-          unitType: 'PACK',
-          unitsPerPack: 1,
-          unitLabel: item.sellingUnit || 'PCS',
-          quantity: entry.quantity,
-          quantityBase: entry.quantity,
-          rateSnapshotPaise: item.sellingPricePaise,
-          amountPaise: 0,
-          unclearReason: 'no_pack_conversion',
-          inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: [],
-          addedAt: new Date(),
-        });
-        continue;
-      }
-
-      // 7. Matched Line
-      matchedCount += 1;
-      const unitsPerPack = entry.unitToken === 'PACK' ? Number(item.unitsPerPack || 1) : 1;
-      const quantityBase = entry.unitToken === 'PACK'
-        ? Math.round(Number(entry.quantity) * unitsPerPack * 1000) / 1000
-        : Number(entry.quantity);
-      const amountPaise = computeLineAmount(quantityBase, item.sellingPricePaise);
-
-      // Check merge rule: identical itemId and unitType
-      const existingLine = draft.lines.find(
-        (l) =>
-          l.status === 'matched' &&
-          l.itemId &&
-          l.itemId.toString() === item._id.toString() &&
-          l.unitType === entry.unitToken
-      );
-
-      if (existingLine) {
-        mergedCount += 1;
-        existingLine.quantity = Math.round((existingLine.quantity + entry.quantity) * 1000) / 1000;
-        existingLine.quantityBase =
-          existingLine.unitType === 'PACK'
-            ? Math.round(existingLine.quantity * unitsPerPack * 1000) / 1000
-            : existingLine.quantity;
-        existingLine.amountPaise = computeLineAmount(
-          existingLine.quantityBase,
-          existingLine.rateSnapshotPaise
-        );
       } else {
-        draft.lines.push({
-          lineId: new mongoose.Types.ObjectId(),
-          status: 'matched',
-          itemId: item._id,
-          productCode: item.productCode,
-          itemName: item.name,
-          specText: buildSpecText(item),
-          unitType: entry.unitToken,
-          unitsPerPack,
-          unitLabel: item.sellingUnit || 'PCS',
-          quantity: entry.quantity,
-          quantityBase,
-          rateSnapshotPaise: item.sellingPricePaise,
-          amountPaise,
-          taxRatePercent: Number(item.tax?.taxRatePercent) || 0,
-          unclearReason: null,
+        noneCount += 1;
+        intermediateResults.push({
+          status: 'none',
           inputText: entry.inputText,
-          sourceKind: 'typed',
-          suggestions: [],
-          addedAt: new Date(),
+          name: entry.name,
+          rawName: entry.name,
+          qty: entry.qty,
+          unitType: entry.unitType,
+          rawOptions: [],
         });
       }
     }
 
-    await invalidateApprovals(draft, actor, session);
-    draft.pricedAt = new Date();
+    if (perfectCount > 0) {
+      await invalidateApprovals(draft, actor, session);
+      draft.pricedAt = new Date();
 
-    const totals = computeTotals(draft.lines, billingConfig);
-    draft.totalPaise = totals.totalPaise;
+      const totals = computeTotals(draft.lines, billingConfig);
+      draft.totalPaise = totals.totalPaise;
 
-    draft.updatedBy = {
-      id: actor._id.toString(),
-      name: actor.name || 'Unknown',
-      role: userRole,
-    };
+      draft.updatedBy = {
+        id: actor._id.toString(),
+        name: actor.name || 'Unknown',
+        role: userRole,
+      };
 
-    await draft.save({ session: session || undefined });
+      await draft.save({ session: session || undefined });
+    }
+
+    let stockMap = {};
+    const allCandidateIds = [...candidateItemIds];
+    if (allCandidateIds.length > 0) {
+      try {
+        stockMap = await stockService.getStockBalances(storeObjectId, allCandidateIds, session);
+      } catch {
+        stockMap = {};
+      }
+    }
+
+    const results = intermediateResults.map((resItem) => {
+      if (resItem.status === 'perfect') {
+        return {
+          status: 'perfect',
+          inputText: resItem.inputText,
+          name: resItem.name,
+          qty: resItem.qty,
+          unitType: resItem.unitType,
+          merged: resItem.merged,
+          item: formatSmartItemOption(resItem.rawItem, stockMap, userRole),
+        };
+      }
+      if (resItem.status === 'multiple') {
+        return {
+          status: 'multiple',
+          inputText: resItem.inputText,
+          name: resItem.name,
+          qty: resItem.qty,
+          unitType: resItem.unitType,
+          options: resItem.rawOptions.map((opt) =>
+            formatSmartItemOption(opt, stockMap, userRole)
+          ),
+        };
+      }
+      return {
+        status: 'none',
+        inputText: resItem.inputText,
+        name: resItem.name,
+        rawName: resItem.rawName,
+        qty: resItem.qty,
+        unitType: resItem.unitType,
+        options: [],
+      };
+    });
 
     const context = await buildValidationContext(storeObjectId, draft, session);
+    const unresolvedCount = multipleCount + noneCount;
 
     return {
       draft: serializeDraftForRole(draft, userRole, context),
+      results,
       parseSummary: {
         entries: entries.length,
         matched: matchedCount,
-        unclear: unclearCount,
+        perfect: perfectCount,
+        multiple: multipleCount,
+        none: noneCount,
+        unclear: unresolvedCount,
         merged: mergedCount,
+      },
+      parsedSummary: {
+        entries: entries.length,
+        matchedCount,
+        perfectCount,
+        multipleCount,
+        noneCount,
+        unclearCount: unresolvedCount,
+        mergedCount,
       },
     };
   },
