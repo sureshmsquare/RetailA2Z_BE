@@ -17,6 +17,7 @@ import salesRoutes from './routes/salesRoutes.js';
 import approvalsRoutes from './routes/approvalsRoutes.js';
 import collectionsRoutes from './routes/collectionsRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
+import overviewRoutes from './routes/overviewRoutes.js';
 import reportsRoutes from './routes/reportsRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
 import { authenticate, requireStoreAccess, scopeToStore } from './middleware/auth.js';
@@ -63,6 +64,7 @@ app.use('/api/sales', salesRoutes);
 app.use('/api/approvals', approvalsRoutes);
 app.use('/api/collections', collectionsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/overview', overviewRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/settings', settingsRoutes);
 
