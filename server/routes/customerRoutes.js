@@ -2,12 +2,16 @@ import { Router } from 'express';
 import customerController from '../controllers/customerController.js';
 import { authenticate, authorize, requireStoreAccess } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import upload from '../middleware/upload.js';
 import {
   validateCreateCustomer,
   validateUpdateCustomer,
   validateUpdateCreditTerms,
   validateSetCustomerStatus,
   validateLookupCustomer,
+  validateCustomerImportBatchId,
+  validateApproveCustomerImport,
+  validateCancelCustomerImport,
 } from '../validators/customerValidators.js';
 
 const router = Router();
@@ -22,6 +26,44 @@ router.get(
   validateLookupCustomer,
   validate,
   customerController.lookupCustomers
+);
+
+// 1b. Staged Customer Import Endpoints (Admin only) - MUST be defined BEFORE /:id
+router.get(
+  '/import/template',
+  authorize('admin'),
+  customerController.downloadImportTemplate
+);
+
+router.post(
+  '/import/stage',
+  authorize('admin'),
+  upload.single('file'),
+  customerController.stageImport
+);
+
+router.get(
+  '/import/:batchId',
+  authorize('admin'),
+  validateCustomerImportBatchId,
+  validate,
+  customerController.getImportBatch
+);
+
+router.post(
+  '/import/:batchId/approve',
+  authorize('admin'),
+  validateApproveCustomerImport,
+  validate,
+  customerController.approveImport
+);
+
+router.post(
+  '/import/:batchId/cancel',
+  authorize('admin'),
+  validateCancelCustomerImport,
+  validate,
+  customerController.cancelImport
 );
 
 // 2. Customer Directory Listing & Creation
