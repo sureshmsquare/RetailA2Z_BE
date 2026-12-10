@@ -287,9 +287,61 @@ export const validateUpdatePreferences = [
     .customSanitizer(toBoolean),
 ];
 
+const MAX_SIGNATURE_BYTES = 300 * 1024;
+const SIGNATURE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/i;
+
+export const validateUpdateReceiptSettings = [
+  body('receiptSettings')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error('receiptSettings must be an object');
+      }
+      return true;
+    }),
+
+  body('receiptSettings.billLayout')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? val.trim() : val))
+    .isIn(['A4', '80mm'])
+    .withMessage('Bill layout must be A4 or 80mm'),
+
+  body('receiptSettings.signatoryName')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? collapseSpaces(val) : ''))
+    .isLength({ max: 120 })
+    .withMessage('Signatory name must be at most 120 characters'),
+
+  body('receiptSettings.terms')
+    .optional({ nullable: true })
+    .customSanitizer((val) => (typeof val === 'string' ? val.trim() : ''))
+    .isLength({ max: 2000 })
+    .withMessage('Terms & conditions must be at most 2000 characters'),
+
+  body('authorisedSignature')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (val === null || val === '') return true;
+      if (typeof val !== 'string') {
+        throw new Error('Authorised signature must be a Base64 PNG or JPEG image');
+      }
+      const match = SIGNATURE_DATA_URL_RE.exec(val.trim());
+      if (!match) {
+        throw new Error('Signature image must be a valid PNG or JPEG Base64 data URL');
+      }
+      const byteSize = Buffer.byteLength(match[2], 'base64');
+      if (byteSize > MAX_SIGNATURE_BYTES) {
+        throw new Error('Signature image size must not exceed 300KB');
+      }
+      return true;
+    })
+    .customSanitizer((val) => (val === null || val === '' ? null : String(val).trim())),
+];
+
 export default {
   validateUpdateCompanySettings,
   validateUpdatePreferences,
+  validateUpdateReceiptSettings,
   validateCreateStaff,
   validateUpdateStaff,
   validateToggleStaffStatus,
