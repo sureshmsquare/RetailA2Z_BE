@@ -176,7 +176,7 @@ export const discountService = {
   /**
    * Cancels a pending discount request (BRD APR-01).
    */
-  async cancelDiscount({ storeId, draftId, actor, userRole = 'salesman' }) {
+  async cancelDiscount({ storeId, draftId, actor, userRole = 'salesman', expectedVersion }) {
     const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
     const draftObjectId = new mongoose.Types.ObjectId(String(draftId));
 
@@ -189,6 +189,13 @@ export const discountService = {
       ).session(session);
 
       assertDraftAccess(draft, actor, userRole, storeObjectId);
+
+      if (expectedVersion !== undefined && draft.version !== Number(expectedVersion)) {
+        throw new AppError('DRAFT_VERSION_MISMATCH', 409, {
+          code: 'DRAFT_VERSION_MISMATCH',
+          currentVersion: draft.version,
+        });
+      }
 
       const request = await DiscountRequest.findOne({
         draftId: draft._id,

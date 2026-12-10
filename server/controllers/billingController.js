@@ -299,6 +299,7 @@ export const billingController = {
         draftId: req.params.id,
         actor: req.user,
         userRole: req.user.role,
+        expectedVersion: req.body?.expectedVersion,
       });
 
       return res.status(200).json(result);
