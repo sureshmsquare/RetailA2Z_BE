@@ -5,6 +5,7 @@ import { validate } from '../middleware/validate.js';
 import {
   validateUpdateCompanySettings,
   validateUpdatePreferences,
+  validateUpdateReceiptSettings,
   validateCreateStaff,
   validateUpdateStaff,
   validateToggleStaffStatus,
@@ -32,6 +33,17 @@ router.put(
   validateUpdatePreferences,
   validate,
   settingsController.updatePreferences
+);
+
+// GET /api/settings/receipt
+router.get('/receipt', settingsController.getReceiptSettings);
+
+// PUT /api/settings/receipt
+router.put(
+  '/receipt',
+  validateUpdateReceiptSettings,
+  validate,
+  settingsController.updateReceiptSettings
 );
 
 // GET /api/settings/staff

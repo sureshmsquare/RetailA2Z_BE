@@ -795,13 +795,26 @@ export async function getInvoicePrintData({ storeId, invoiceId, actor, userRole 
     ? [addr.line1, addr.city, addr.state, addr.pincode].filter(Boolean).join(', ')
     : '';
 
+  const receiptSettings = {
+    billLayout: store?.receiptSettings?.billLayout || '80mm',
+    signatoryName: store?.receiptSettings?.signatoryName || '',
+    terms: store?.receiptSettings?.terms || '',
+  };
+  const authorisedSignature = store?.authorisedSignature ?? null;
+
   return {
     store: {
       name: store?.name || 'Retail Store',
+      legalName: store?.legalName || '',
       address: formattedAddress,
       gstin: store?.gstin || '',
       phone: store?.phone || '',
+      email: store?.email || '',
+      receiptSettings,
+      authorisedSignature,
     },
+    receiptSettings,
+    authorisedSignature,
     invoice: invoiceData,
   };
 }
