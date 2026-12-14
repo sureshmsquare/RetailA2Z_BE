@@ -1,6 +1,7 @@
 import express from 'express';
 import { authenticate, requireStoreAccess, authorize, requirePermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import billingUpload from '../middleware/billingUpload.js';
 import billingController from '../controllers/billingController.js';
 import {
   validateCreateDraft,
@@ -45,6 +46,13 @@ router.delete('/drafts/:id', validateDraftId, validate, billingController.discar
 
 // Lines endpoints
 router.post('/drafts/:id/lines/parse', validateParseLines, validate, billingController.parseLines);
+router.post(
+  '/drafts/:id/extract-from-file',
+  validateDraftId,
+  validate,
+  billingUpload.single('file'),
+  billingController.extractFromFile
+);
 router.post('/drafts/:id/lines', validateAddLine, validate, billingController.addLine);
 router.patch('/drafts/:id/lines/:lineId', validateUpdateLine, validate, billingController.updateLine);
 router.delete('/drafts/:id/lines/:lineId', validateDeleteLine, validate, billingController.deleteLine);

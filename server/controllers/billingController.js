@@ -137,6 +137,43 @@ export const billingController = {
   },
 
   /**
+   * POST /api/billing/drafts/:id/extract-from-file
+   */
+  async extractFromFile(req, res, next) {
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please attach a JPG, PNG, PDF, or DOCX file.',
+        });
+      }
+
+      const rawVersion = req.body?.expectedVersion;
+      const expectedVersion =
+        rawVersion !== undefined && rawVersion !== null && rawVersion !== ''
+          ? Number(rawVersion)
+          : undefined;
+
+      const result = await billingService.extractAndAddLinesFromFile({
+        storeId: req.storeId,
+        actor: req.user,
+        userRole: req.user.role,
+        draftId: req.params.id,
+        file: req.file,
+        expectedVersion,
+      });
+
+      return res.status(200).json({
+        success: true,
+        data: result.draft,
+        ...result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
    * POST /api/billing/drafts/:id/lines (Add single line by itemId)
    */
   async addLine(req, res, next) {
