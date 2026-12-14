@@ -20,6 +20,7 @@ import auditService from './auditService.js';
 import { serializeDraftForRole } from '../utils/serializer.js';
 import { assertDraftAccess } from '../utils/draftAccess.js';
 import billingConfig from '../config/billingConfig.js';
+import aiExtractionService from './aiExtractionService.js';
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -839,6 +840,58 @@ export const billingService = {
         unclearCount: unresolvedCount,
         mergedCount,
       },
+    };
+  },
+
+  /**
+   * Extracts items text from an uploaded image/PDF/DOCX via AI + document parsers,
+   * then runs smart parsing & fuzzy item matching identically to parseAndAddLines.
+   */
+  async extractAndAddLinesFromFile({
+    storeId,
+    actor,
+    userRole,
+    draftId,
+    file,
+    expectedVersion,
+    extractor = aiExtractionService,
+    session = null,
+  }) {
+    const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+    const draft = await BillDraft.findOne(
+      scopeToStore({ _id: draftId }, storeObjectId)
+    ).session(session || null);
+
+    assertDraftAccess(draft, actor, userRole, storeObjectId);
+
+    if (draft.status !== 'open') {
+      throw new AppError('Cannot edit a discarded draft', 400);
+    }
+
+    if (expectedVersion !== undefined && expectedVersion !== null) {
+      if (parseInt(expectedVersion, 10) !== draft.version) {
+        const context = await buildValidationContext(storeObjectId, draft, session);
+        throw new AppError('Draft has been modified by another request', 409, {
+          code: 'STALE_DRAFT',
+          draft: serializeDraftForRole(draft, userRole, context),
+        });
+      }
+    }
+
+    const extractedText = await extractor.extractItemsTextFromFile(file);
+    const parseResult = await this.parseAndAddLines({
+      storeId,
+      actor,
+      userRole,
+      draftId,
+      text: extractedText,
+      expectedVersion,
+      session,
+    });
+
+    return {
+      ...parseResult,
+      extractedText,
     };
   },
 
