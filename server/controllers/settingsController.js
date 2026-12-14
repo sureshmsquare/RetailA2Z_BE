@@ -63,6 +63,43 @@ export const settingsController = {
   },
 
   /**
+   * GET /api/settings/receipt
+   */
+  async getReceiptSettings(req, res, next) {
+    try {
+      const data = await settingsService.getCompanySettings({
+        storeId: req.storeId,
+      });
+      return res.status(200).json({
+        success: true,
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * PUT /api/settings/receipt
+   */
+  async updateReceiptSettings(req, res, next) {
+    try {
+      const data = await settingsService.updateReceiptSettings({
+        storeId: req.storeId,
+        payload: req.body,
+        actor: req.user,
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Receipt settings updated successfully.',
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * GET /api/settings/staff
    */
   async listStaff(req, res, next) {

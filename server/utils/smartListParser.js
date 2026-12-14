@@ -43,9 +43,11 @@ const UNIT_WORDS_PATTERN = Object.keys(BILLING_UNIT_TOKENS).join('|');
 const SPEC_PREFIX_BEFORE_NUMBER_RE = /(?:^|\s)(?:sdr|sch|schedule|class|type|grade|layer|model|ver|v|part|series|code|no\.?|#)$/i;
 const LEADING_SPEC_UNIT_LOOKAHEAD = '(?!mm\\b|cm\\b|inch(?:es)?\\b|in\\b|ft\\b|ltrs?\\b|ml\\b|l\\b|kgs?\\b|gms?\\b|g\\b|deg(?:rees?)?\\b|%|layer\\b|sdr\\b)';
 
+const LEADING_LIST_MARKER_RE = /^(?:\d{1,2}[.)]\s+|[-*•–—]+\s+)/;
+
 // Pre-compiled extraction patterns ordered from most explicit to fallback
 const TRAILING_OP_RE = new RegExp(
-  `^(.+?)\\s+(?:[xX*×:=]|-)\\s*(\\d+(?:\\.\\d+)?)\\s*(${UNIT_WORDS_PATTERN})?\\s*$`,
+  `^(.+?)\\s+(?:[xX*×:=]|[-–—])\\s*(\\d+(?:\\.\\d+)?)\\s*(${UNIT_WORDS_PATTERN})?\\s*$`,
   'i'
 );
 const TRAILING_SYMBOL_TIGHT_RE = new RegExp(
@@ -57,12 +59,12 @@ const TRAILING_DIGIT_X_RE = new RegExp(
   'i'
 );
 const TRAILING_SPACE_NAME_DASH_RE = new RegExp(
-  `^(.+\\s+\\S+?)-(\\d{1,4}(?:\\.\\d+)?)\\s*(${UNIT_WORDS_PATTERN})?\\s*$`,
+  `^(.+\\s+\\S+?)[-–—](\\d{1,4}(?:\\.\\d+)?)\\s*(${UNIT_WORDS_PATTERN})?\\s*$`,
   'i'
 );
 
 const LEADING_OP_RE = new RegExp(
-  `^(\\d+(?:\\.\\d+)?)\\s*(${UNIT_WORDS_PATTERN})?\\s*(?:[xX*×:=]|\\s+-)\\s*(.+)$`,
+  `^(\\d+(?:\\.\\d+)?)\\s*(${UNIT_WORDS_PATTERN})?\\s*(?:[xX*×:=]|\\s+[-–—])\\s*(.+)$`,
   'i'
 );
 const LEADING_NUM_UNIT_RE = new RegExp(
@@ -100,7 +102,7 @@ function normalizePositiveQty(rawQty) {
 
 function cleanExtractedName(name) {
   return String(name || '')
-    .replace(/^[-xX*×:=\s]+|[-*×:=\s]+$/g, '')
+    .replace(/^[-–—*•xX×:=\s]+|[-–—*•×:=\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -113,7 +115,12 @@ export function parseSmartLine(rawLine) {
   const original = String(rawLine ?? '').trim();
   if (!original) return null;
 
-  const line = original.replace(/\s+/g, ' ').trim();
+  let line = original.replace(/\s+/g, ' ').trim();
+  // Strip optional list prefixes like "1. Water Tank" or "- Water Tank" without touching quantities
+  line = line.replace(LEADING_LIST_MARKER_RE, '').trim();
+  if (!line || !/[a-zA-Z0-9\u0900-\u097F]/.test(line)) {
+    return null;
+  }
 
   const buildResult = (candidateName, rawQty, rawUnit = null) => {
     const cleaned = cleanExtractedName(candidateName);
@@ -140,9 +147,13 @@ export function parseSmartLine(rawLine) {
   let match =
     line.match(TRAILING_OP_RE) ||
     line.match(TRAILING_SYMBOL_TIGHT_RE) ||
-    line.match(TRAILING_DIGIT_X_RE) ||
-    line.match(TRAILING_SPACE_NAME_DASH_RE);
+    line.match(TRAILING_DIGIT_X_RE);
   if (match) {
+    return buildResult(match[1], match[2], match[3]);
+  }
+
+  match = line.match(TRAILING_SPACE_NAME_DASH_RE);
+  if (match && !SPEC_PREFIX_BEFORE_NUMBER_RE.test(match[1].trim())) {
     return buildResult(match[1], match[2], match[3]);
   }
 
@@ -172,7 +183,7 @@ export function parseSmartLine(rawLine) {
 
   // 6. Default: whole line is the item name, qty defaults to 1
   return {
-    name: line,
+    name: cleanExtractedName(line) || line,
     qty: 1,
     unitType: 'UNIT',
     rawUnit: null,

@@ -126,6 +126,27 @@ const storeSchema = new mongoose.Schema(
         default: true,
       },
     },
+    receiptSettings: {
+      billLayout: {
+        type: String,
+        enum: ['A4', '80mm'],
+        default: '80mm',
+      },
+      signatoryName: {
+        type: String,
+        trim: true,
+        default: '',
+      },
+      terms: {
+        type: String,
+        trim: true,
+        default: '',
+      },
+    },
+    authorisedSignature: {
+      type: String,
+      default: null,
+    },
     isActive: {
       type: Boolean,
       default: true,

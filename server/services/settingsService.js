@@ -65,6 +65,12 @@ export function formatCompanySettings(storeDoc) {
       creditAlerts: storeDoc.notifications?.creditAlerts ?? true,
       overdueAlerts: storeDoc.notifications?.overdueAlerts ?? true,
     },
+    receiptSettings: {
+      billLayout: storeDoc.receiptSettings?.billLayout || '80mm',
+      signatoryName: storeDoc.receiptSettings?.signatoryName || '',
+      terms: storeDoc.receiptSettings?.terms || '',
+    },
+    authorisedSignature: storeDoc.authorisedSignature ?? null,
     timezone: storeDoc.timezone || 'Asia/Kolkata',
     updatedAt: storeDoc.updatedAt || null,
   };
@@ -241,6 +247,70 @@ export function createSettingsService({
           entityId: storeDoc._id,
           before,
           after,
+        });
+      }
+
+      return after;
+    },
+
+    /**
+     * Updates store receipt layout, signatory/terms, and authorised signature Base64 image.
+     */
+    async updateReceiptSettings({ storeId, payload = {}, actor = null }) {
+      const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+      const storeDoc = await StoreModel.findById(storeObjectId);
+      if (!storeDoc) {
+        throw new AppError('Store not found', 404);
+      }
+
+      const before = formatCompanySettings(storeDoc);
+
+      if (payload.receiptSettings && typeof payload.receiptSettings === 'object') {
+        const currentReceipt = storeDoc.receiptSettings || {};
+        storeDoc.receiptSettings = {
+          billLayout:
+            payload.receiptSettings.billLayout === 'A4' ||
+            payload.receiptSettings.billLayout === '80mm'
+              ? payload.receiptSettings.billLayout
+              : currentReceipt.billLayout || '80mm',
+          signatoryName:
+            payload.receiptSettings.signatoryName !== undefined &&
+            payload.receiptSettings.signatoryName !== null
+              ? String(payload.receiptSettings.signatoryName).trim()
+              : currentReceipt.signatoryName || '',
+          terms:
+            payload.receiptSettings.terms !== undefined &&
+            payload.receiptSettings.terms !== null
+              ? String(payload.receiptSettings.terms).trim()
+              : currentReceipt.terms || '',
+        };
+      }
+
+      if (payload.authorisedSignature !== undefined) {
+        storeDoc.authorisedSignature =
+          payload.authorisedSignature === null || payload.authorisedSignature === ''
+            ? null
+            : String(payload.authorisedSignature).trim();
+      }
+
+      await storeDoc.save();
+      const after = formatCompanySettings(storeDoc);
+
+      if (AuditService?.log) {
+        await AuditService.log({
+          actor,
+          storeId: storeObjectId,
+          action: 'UPDATE_RECEIPT_SETTINGS',
+          entity: 'Store',
+          entityId: storeDoc._id,
+          before: {
+            ...before,
+            authorisedSignature: before.authorisedSignature ? '[signature-image]' : null,
+          },
+          after: {
+            ...after,
+            authorisedSignature: after.authorisedSignature ? '[signature-image]' : null,
+          },
         });
       }
 
