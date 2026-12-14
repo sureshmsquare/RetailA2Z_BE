@@ -1,4 +1,5 @@
 import salesService from '../services/salesService.js';
+import { sendExcelBuffer } from '../utils/fileResponse.js';
 
 export const postDraft = async (req, res, next) => {
   try {
@@ -100,10 +101,27 @@ export const getInvoicePrint = async (req, res, next) => {
   }
 };
 
+export const exportInvoices = async (req, res, next) => {
+  try {
+    const storeId = req.storeId;
+    const query = req.query || {};
+
+    const result = await salesService.exportInvoicesExcel({
+      storeId,
+      query,
+    });
+
+    return sendExcelBuffer(res, result);
+  } catch (err) {
+    next(err);
+  }
+};
+
 export default {
   postDraft,
   getInvoice,
   listInvoices,
+  exportInvoices,
   getInvoicePrint,
 };
 

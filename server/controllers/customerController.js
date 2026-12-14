@@ -1,6 +1,7 @@
 import customerService from '../services/customerService.js';
 import customerImportService from '../services/customerImportService.js';
 import { AppError } from '../utils/AppError.js';
+import { sendExcelBuffer } from '../utils/fileResponse.js';
 
 /**
  * Customer Controller - Thin Controller Layer.
@@ -215,16 +216,8 @@ export const customerController = {
    */
   async downloadImportTemplate(req, res, next) {
     try {
-      const { buffer, filename } = await customerImportService.generateImportTemplate();
-
-      res.setHeader(
-        'Content-Type',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      );
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.setHeader('Content-Length', buffer.length);
-
-      return res.status(200).send(buffer);
+      const result = await customerImportService.generateImportTemplate();
+      return sendExcelBuffer(res, result);
     } catch (error) {
       next(error);
     }

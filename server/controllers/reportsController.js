@@ -1,4 +1,5 @@
 import reportsService from '../services/reportsService.js';
+import { sendCsvResponse } from '../utils/fileResponse.js';
 
 /**
  * Reports Controller - Thin Controller Layer.
@@ -33,16 +34,14 @@ export const reportsController = {
    */
   async exportTaxCsv(req, res, next) {
     try {
-      const { filename, csv } = await reportsService.exportTaxCsv({
+      const result = await reportsService.exportTaxCsv({
         storeId: req.storeId,
         store: req.store,
         type: req.query.type,
         month: req.query.month,
       });
 
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, result);
     } catch (error) {
       next(error);
     }

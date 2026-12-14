@@ -20,7 +20,13 @@ import {
   buildLineSignature,
   splitGstTaxPaise,
 } from '../utils/billTotals.js';
-import { addDaysInStoreTz } from '../utils/storeDate.js';
+import {
+  addDaysInStoreTz,
+  getStoreToday,
+  getStoreDayRangeUtc,
+  shiftStoreDateString,
+} from '../utils/storeDate.js';
+import { exportToExcelBuffer } from '../utils/excelExport.js';
 import { assertDraftAccess } from '../utils/draftAccess.js';
 
 /**
@@ -724,21 +730,64 @@ export async function getInvoiceById({ storeId, invoiceId, actor, userRole = 'ad
   return formatInvoiceForResponse(invoice, userRole, storeTimezone);
 }
 
-/**
- * Lists posted invoices for the store with filtering, searching, and pagination.
- */
-export async function listInvoices({ storeId, actor, userRole = 'admin', query = {} }) {
-  const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+function buildPostingDateRangeFilter(query = {}, storeTimezone = 'Asia/Kolkata') {
+  const period = String(query.period || '').trim().toLowerCase();
+  const isDateOnly = (val) => /^\d{4}-\d{2}-\d{2}$/.test(String(val).trim());
+
+  if (period === 'today' || period === 'week') {
+    const todayStr = getStoreToday(storeTimezone).isoDateString;
+    const { endUtc } = getStoreDayRangeUtc(todayStr, storeTimezone);
+
+    if (period === 'today') {
+      const { startUtc } = getStoreDayRangeUtc(todayStr, storeTimezone);
+      return { $gte: startUtc, $lt: endUtc };
+    }
+
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const dayOfWeek = (new Date(Date.UTC(ty, tm - 1, td)).getUTCDay() + 6) % 7;
+    const weekStartStr = shiftStoreDateString(todayStr, -dayOfWeek);
+    const { startUtc } = getStoreDayRangeUtc(weekStartStr, storeTimezone);
+    return { $gte: startUtc, $lt: endUtc };
+  }
+
+  if (query.fromDate || query.toDate) {
+    const range = {};
+    if (query.fromDate) {
+      const rawFrom = String(query.fromDate).trim();
+      range.$gte = isDateOnly(rawFrom)
+        ? getStoreDayRangeUtc(rawFrom, storeTimezone).startUtc
+        : new Date(rawFrom);
+    }
+    if (query.toDate) {
+      const rawTo = String(query.toDate).trim();
+      if (isDateOnly(rawTo)) {
+        range.$lt = getStoreDayRangeUtc(rawTo, storeTimezone).endUtc;
+      } else {
+        range.$lte = new Date(rawTo);
+      }
+    }
+    return range;
+  }
+
+  return null;
+}
+
+function buildInvoiceListFilter(storeObjectId, query = {}, storeTimezone = 'Asia/Kolkata') {
   const filter = scopeToStore({}, storeObjectId);
 
-  if (query.billType) {
+  if (query.billType && query.billType !== 'all') {
     filter.billType = query.billType;
   }
-  if (query.settlementStatus) {
+  if (query.settlementStatus && query.settlementStatus !== 'all') {
     filter.settlementStatus = query.settlementStatus;
   }
   if (query.customerId) {
     filter['customer.customerId'] = new mongoose.Types.ObjectId(String(query.customerId));
+  }
+
+  const postingDateFilter = buildPostingDateRangeFilter(query, storeTimezone);
+  if (postingDateFilter) {
+    filter.postingDate = postingDateFilter;
   }
 
   if (query.search && String(query.search).trim()) {
@@ -754,21 +803,107 @@ export async function listInvoices({ storeId, actor, userRole = 'admin', query =
     ];
   }
 
-  const [{ docs: invoices, pagination }, store] = await Promise.all([
-    paginateQuery(Invoice, filter, {
-      query,
-      sort: { postingDate: -1, createdAt: -1 },
-      lean: true,
-    }),
-    Store.findById(storeObjectId).select('timezone').lean(),
-  ]);
+  return filter;
+}
 
+function formatInvoiceDateTimeForExport(dateVal, storeTimezone = 'Asia/Kolkata') {
+  if (!dateVal) return '—';
+  const date = dateVal instanceof Date ? dateVal : new Date(dateVal);
+  if (isNaN(date.getTime())) return '—';
+
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: storeTimezone,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(date);
+
+  const get = (type) => parts.find((p) => p.type === type)?.value || '';
+  const dayPeriod = get('dayPeriod').toUpperCase();
+  return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} ${dayPeriod}`;
+}
+
+function getExportCustomerName(inv) {
+  if (inv?.customer?.name) return inv.customer.name;
+  const rawWalkIn = inv?.walkIn?.name ? String(inv.walkIn.name).trim() : '';
+  if (!rawWalkIn || rawWalkIn.toLowerCase() === 'walk-in customer' || rawWalkIn.toLowerCase() === 'walk-in') {
+    return 'Walk-in';
+  }
+  return rawWalkIn;
+}
+
+const EXPORT_STATUS_LABELS = {
+  unpaid: 'Unpaid',
+  part_paid: 'Part Paid',
+  settled: 'Settled',
+};
+
+/**
+ * Lists posted invoices for the store with filtering, searching, and pagination.
+ */
+export async function listInvoices({ storeId, actor, userRole = 'admin', query = {} }) {
+  const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+  const store = await Store.findById(storeObjectId).select('timezone').lean();
   const storeTimezone = store?.timezone || 'Asia/Kolkata';
+
+  const filter = buildInvoiceListFilter(storeObjectId, query, storeTimezone);
+
+  const { docs: invoices, pagination } = await paginateQuery(Invoice, filter, {
+    query,
+    sort: { postingDate: -1, createdAt: -1 },
+    lean: true,
+  });
 
   return {
     data: invoices.map((inv) => formatInvoiceForResponse(inv, userRole, storeTimezone)),
     pagination,
   };
+}
+
+/**
+ * Exports filtered posted invoices to an Excel (.xlsx) workbook for Admin users.
+ * Columns: Invoice No., Date & Time, Customer, Bill Type, Amount, Status.
+ */
+export async function exportInvoicesExcel({ storeId, query = {} }) {
+  const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+  const store = await Store.findById(storeObjectId).select('timezone name').lean();
+  const storeTimezone = store?.timezone || 'Asia/Kolkata';
+
+  const filter = buildInvoiceListFilter(storeObjectId, query, storeTimezone);
+
+  const invoices = await Invoice.find(filter)
+    .sort({ postingDate: -1, createdAt: -1 })
+    .select('invoiceNumber postingDate createdAt customer walkIn billType totals.totalPaise settlementStatus')
+    .lean();
+
+  const rows = invoices.map((inv) => ({
+    invoiceNumber: inv.invoiceNumber || '',
+    dateTime: formatInvoiceDateTimeForExport(inv.postingDate || inv.createdAt, storeTimezone),
+    customer: getExportCustomerName(inv),
+    billType: inv.billType === 'credit' ? 'Credit' : 'Cash',
+    amount: toRupees(inv.totals?.totalPaise) ?? 0,
+    status: EXPORT_STATUS_LABELS[inv.settlementStatus] || inv.settlementStatus || 'Unknown',
+  }));
+
+  const todayIso = getStoreToday(storeTimezone).isoDateString;
+
+  return exportToExcelBuffer({
+    sheetName: 'Sales Invoices',
+    columns: [
+      { header: 'Invoice No.', key: 'invoiceNumber', width: 18 },
+      { header: 'Date & Time', key: 'dateTime', width: 24 },
+      { header: 'Customer', key: 'customer', width: 28 },
+      { header: 'Bill Type', key: 'billType', width: 12 },
+      { header: 'Amount', key: 'amount', width: 16, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Status', key: 'status', width: 14 },
+    ],
+    rows,
+    filename: `retaila2z-sales-invoices-${todayIso}.xlsx`,
+    rightAlignKeys: ['amount'],
+  });
 }
 
 /**
@@ -812,5 +947,6 @@ export default {
   postDraftBill,
   getInvoiceById,
   listInvoices,
+  exportInvoicesExcel,
   getInvoicePrintData,
 };

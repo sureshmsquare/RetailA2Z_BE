@@ -6,6 +6,7 @@ import {
   validatePostDraft,
   validateInvoiceId,
   validateListInvoices,
+  validateExportInvoices,
 } from '../validators/salesValidators.js';
 
 const router = express.Router();
@@ -23,6 +24,13 @@ router.use(
 );
 
 router.get('/invoices', validateListInvoices, validate, salesController.listInvoices);
+router.get(
+  '/invoices/export',
+  authorize('admin'),
+  validateExportInvoices,
+  validate,
+  salesController.exportInvoices
+);
 router.get('/invoices/:id', validateInvoiceId, validate, salesController.getInvoice);
 router.get('/invoices/:id/print', validateInvoiceId, validate, salesController.getInvoicePrint);
 router.post('/invoices/post-draft/:id', validatePostDraft, validate, salesController.postDraft);
