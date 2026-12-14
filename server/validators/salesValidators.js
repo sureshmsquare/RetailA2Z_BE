@@ -51,6 +51,33 @@ export const validateInvoiceId = [
     .withMessage('Invalid Invoice ID format'),
 ];
 
+const invoiceFilterValidators = [
+  query('billType')
+    .optional()
+    .isIn(['cash', 'credit'])
+    .withMessage('billType must be either cash or credit'),
+
+  query('settlementStatus')
+    .optional()
+    .isIn(['unpaid', 'part_paid', 'settled'])
+    .withMessage('settlementStatus must be one of unpaid, part_paid, settled'),
+
+  query('period')
+    .optional()
+    .isIn(['all', 'today', 'week'])
+    .withMessage('period must be one of all, today, week'),
+
+  query('fromDate')
+    .optional()
+    .isISO8601()
+    .withMessage('Invalid fromDate format'),
+
+  query('toDate')
+    .optional()
+    .isISO8601()
+    .withMessage('Invalid toDate format'),
+];
+
 export const validateListInvoices = [
   query('page')
     .optional()
@@ -62,14 +89,8 @@ export const validateListInvoices = [
     .isInt({ min: 1, max: 100 })
     .withMessage('Limit must be between 1 and 100'),
 
-  query('billType')
-    .optional()
-    .isIn(['cash', 'credit'])
-    .withMessage('billType must be either cash or credit'),
-
-  query('settlementStatus')
-    .optional()
-    .isIn(['unpaid', 'part_paid', 'settled'])
-    .withMessage('settlementStatus must be one of unpaid, part_paid, settled'),
+  ...invoiceFilterValidators,
 ];
+
+export const validateExportInvoices = [...invoiceFilterValidators];
 

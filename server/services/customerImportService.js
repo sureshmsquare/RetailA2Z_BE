@@ -1,4 +1,3 @@
-import ExcelJS from 'exceljs';
 import ImportBatch from '../models/ImportBatch.js';
 import Customer, {
   normalizeIndianMobile,
@@ -8,6 +7,7 @@ import CustomerCreditHistory from '../models/CustomerCreditHistory.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise } from '../utils/money.js';
+import { createWorkbook, addStyledSheet, finalizeWorkbookBuffer } from '../utils/excelExport.js';
 import auditService from './auditService.js';
 import { parseCleanNumber, parseFileBuffer } from './importService.js';
 import {
@@ -110,73 +110,36 @@ export const customerImportService = {
    * Generates a downloadable Excel (.xlsx) sample template for Customer Master import.
    */
   async generateImportTemplate() {
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'RetailA2Z';
-    workbook.created = new Date();
+    const workbook = createWorkbook();
 
-    const sheet = workbook.addWorksheet('Customers', {
-      views: [{ state: 'frozen', ySplit: 1 }],
-    });
-
-    sheet.columns = [
-      { header: 'Customer Code', key: 'customerCode', width: 18, style: { numFmt: '@' } },
-      { header: 'Customer Name', key: 'name', width: 28 },
-      { header: 'Mobile', key: 'mobile', width: 18, style: { numFmt: '@' } },
-      { header: 'Business Name', key: 'businessName', width: 28 },
-      { header: 'Locality', key: 'locality', width: 22 },
-      { header: 'GST Number', key: 'gstNumber', width: 20, style: { numFmt: '@' } },
-      { header: 'Credit Enabled', key: 'creditEnabled', width: 16 },
-      { header: 'Credit Limit', key: 'creditLimit', width: 15 },
-      { header: 'Credit Days', key: 'creditDays', width: 14 },
-    ];
-
-    const headerRow = sheet.getRow(1);
-    headerRow.height = 24;
-    headerRow.eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF008B7B' },
-      };
-      cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      cell.border = {
-        bottom: { style: 'thin', color: { argb: 'FF006E62' } },
-      };
-    });
-
-    sheet.addRow({
-      customerCode: '',
-      name: 'Ramesh Sharma (Sample - Replace or delete)',
-      mobile: '9876543210',
-      businessName: 'Sharma Hardware & Pipes',
-      locality: 'Market Yard',
-      gstNumber: '27AAAAA0000A1Z5',
-      creditEnabled: 'NO',
-      creditLimit: '',
-      creditDays: '',
-    });
-
-    const infoSheet = workbook.addWorksheet('Instructions', {
-      views: [{ state: 'frozen', ySplit: 1 }],
-    });
-
-    infoSheet.columns = [
-      { header: 'Column Name', key: 'column', width: 18 },
-      { header: 'Required', key: 'required', width: 12 },
-      { header: 'Rules & Notes', key: 'notes', width: 70 },
-    ];
-
-    const infoHeader = infoSheet.getRow(1);
-    infoHeader.height = 24;
-    infoHeader.eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF1E293B' },
-      };
-      cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    addStyledSheet(workbook, {
+      name: 'Customers',
+      headerBgColor: 'FF008B7B',
+      headerBorderColor: 'FF006E62',
+      columns: [
+        { header: 'Customer Code', key: 'customerCode', width: 18, style: { numFmt: '@' } },
+        { header: 'Customer Name', key: 'name', width: 28 },
+        { header: 'Mobile', key: 'mobile', width: 18, style: { numFmt: '@' } },
+        { header: 'Business Name', key: 'businessName', width: 28 },
+        { header: 'Locality', key: 'locality', width: 22 },
+        { header: 'GST Number', key: 'gstNumber', width: 20, style: { numFmt: '@' } },
+        { header: 'Credit Enabled', key: 'creditEnabled', width: 16 },
+        { header: 'Credit Limit', key: 'creditLimit', width: 15 },
+        { header: 'Credit Days', key: 'creditDays', width: 14 },
+      ],
+      rows: [
+        {
+          customerCode: '',
+          name: 'Ramesh Sharma (Sample - Replace or delete)',
+          mobile: '9876543210',
+          businessName: 'Sharma Hardware & Pipes',
+          locality: 'Market Yard',
+          gstNumber: '27AAAAA0000A1Z5',
+          creditEnabled: 'NO',
+          creditLimit: '',
+          creditDays: '',
+        },
+      ],
     });
 
     const columnDocs = [
@@ -191,17 +154,23 @@ export const customerImportService = {
       ['Credit Days', 'Conditional', 'Required whole number >= 1 when Credit Enabled is YES.'],
     ];
 
-    for (const doc of columnDocs) {
-      infoSheet.addRow({
+    addStyledSheet(workbook, {
+      name: 'Instructions',
+      headerBgColor: 'FF1E293B',
+      columns: [
+        { header: 'Column Name', key: 'column', width: 18 },
+        { header: 'Required', key: 'required', width: 12 },
+        { header: 'Rules & Notes', key: 'notes', width: 70 },
+      ],
+      rows: columnDocs.map((doc) => ({
         column: doc[0],
         required: doc[1],
         notes: doc[2],
-      });
-    }
+      })),
+    });
 
-    const arrayBuffer = await workbook.xlsx.writeBuffer();
     return {
-      buffer: Buffer.from(arrayBuffer),
+      buffer: await finalizeWorkbookBuffer(workbook),
       filename: 'retaila2z-customer-import-template.xlsx',
     };
   },

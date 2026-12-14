@@ -9,6 +9,7 @@ import PriceHistory from '../models/PriceHistory.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise } from '../utils/money.js';
+import { createWorkbook, addStyledSheet, finalizeWorkbookBuffer } from '../utils/excelExport.js';
 import auditService from './auditService.js';
 
 export function parseCleanNumber(raw, { stripPercent = false } = {}) {
@@ -176,85 +177,44 @@ export const importService = {
         .session(session || null),
     ]);
 
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'RetailA2Z';
-    workbook.created = new Date();
+    const workbook = createWorkbook();
 
-    // Sheet 1: Items (Data entry sheet)
-    const itemsSheet = workbook.addWorksheet('Items', {
-      views: [{ state: 'frozen', ySplit: 1 }],
-    });
-
-    itemsSheet.columns = [
-      { header: 'Product Code', key: 'productCode', width: 18, style: { numFmt: '@' } },
-      { header: 'Item Name', key: 'name', width: 34 },
-      { header: 'MRP', key: 'mrp', width: 12 },
-      { header: 'Brand', key: 'brand', width: 20 },
-      { header: 'Category', key: 'category', width: 20 },
-      { header: 'Class Series', key: 'classSeries', width: 15 },
-      { header: 'Size', key: 'size', width: 12 },
-      { header: 'Length', key: 'length', width: 12 },
-      { header: 'Variant', key: 'variant', width: 14 },
-      { header: 'Selling Unit', key: 'sellingUnit', width: 14 },
-      { header: 'Units Per Pack', key: 'unitsPerPack', width: 16 },
-      { header: 'HSN Code', key: 'hsnCode', width: 14, style: { numFmt: '@' } },
-      { header: 'Tax %', key: 'taxRatePercent', width: 10, style: { numFmt: '0.##' } },
-    ];
-
-    const headerRow = itemsSheet.getRow(1);
-    headerRow.height = 24;
-    headerRow.eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF008B7B' },
-      };
-      cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      cell.border = {
-        bottom: { style: 'thin', color: { argb: 'FF006E62' } },
-      };
-    });
-
-    itemsSheet.addRow({
-      productCode: 'SAMPLE-001',
-      name: 'Sample PVC Pipe 110mm (Replace or delete)',
-      mrp: 450,
-      brand: activeBrands[0]?.name || '',
-      category: activeCategories[0]?.name || '',
-      classSeries: 'Class 3',
-      size: '110mm',
-      length: '6m',
-      variant: 'Grey',
-      sellingUnit: 'PCS',
-      unitsPerPack: 1,
-      hsnCode: '3917',
-      taxRatePercent: 18,
-    });
-
-    // Sheet 2: Instructions & Active Store Reference
-    const infoSheet = workbook.addWorksheet('Instructions', {
-      views: [{ state: 'frozen', ySplit: 1 }],
-    });
-
-    infoSheet.columns = [
-      { header: 'Column Name', key: 'column', width: 18 },
-      { header: 'Required', key: 'required', width: 12 },
-      { header: 'Rules & Notes', key: 'notes', width: 58 },
-      { header: 'Active Categories (Store)', key: 'activeCategories', width: 28 },
-      { header: 'Active Brands (Store)', key: 'activeBrands', width: 28 },
-    ];
-
-    const infoHeader = infoSheet.getRow(1);
-    infoHeader.height = 24;
-    infoHeader.eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF1E293B' },
-      };
-      cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    addStyledSheet(workbook, {
+      name: 'Items',
+      headerBgColor: 'FF008B7B',
+      headerBorderColor: 'FF006E62',
+      columns: [
+        { header: 'Product Code', key: 'productCode', width: 18, style: { numFmt: '@' } },
+        { header: 'Item Name', key: 'name', width: 34 },
+        { header: 'MRP', key: 'mrp', width: 12 },
+        { header: 'Brand', key: 'brand', width: 20 },
+        { header: 'Category', key: 'category', width: 20 },
+        { header: 'Class Series', key: 'classSeries', width: 15 },
+        { header: 'Size', key: 'size', width: 12 },
+        { header: 'Length', key: 'length', width: 12 },
+        { header: 'Variant', key: 'variant', width: 14 },
+        { header: 'Selling Unit', key: 'sellingUnit', width: 14 },
+        { header: 'Units Per Pack', key: 'unitsPerPack', width: 16 },
+        { header: 'HSN Code', key: 'hsnCode', width: 14, style: { numFmt: '@' } },
+        { header: 'Tax %', key: 'taxRatePercent', width: 10, style: { numFmt: '0.##' } },
+      ],
+      rows: [
+        {
+          productCode: 'SAMPLE-001',
+          name: 'Sample PVC Pipe 110mm (Replace or delete)',
+          mrp: 450,
+          brand: activeBrands[0]?.name || '',
+          category: activeCategories[0]?.name || '',
+          classSeries: 'Class 3',
+          size: '110mm',
+          length: '6m',
+          variant: 'Grey',
+          sellingUnit: 'PCS',
+          unitsPerPack: 1,
+          hsnCode: '3917',
+          taxRatePercent: 18,
+        },
+      ],
     });
 
     const columnDocs = [
@@ -274,9 +234,10 @@ export const importService = {
     ];
 
     const maxRows = Math.max(columnDocs.length, activeCategories.length, activeBrands.length);
+    const instructionRows = [];
     for (let i = 0; i < maxRows; i++) {
       const doc = columnDocs[i] || ['', '', ''];
-      infoSheet.addRow({
+      instructionRows.push({
         column: doc[0],
         required: doc[1],
         notes: doc[2],
@@ -285,9 +246,21 @@ export const importService = {
       });
     }
 
-    const arrayBuffer = await workbook.xlsx.writeBuffer();
+    addStyledSheet(workbook, {
+      name: 'Instructions',
+      headerBgColor: 'FF1E293B',
+      columns: [
+        { header: 'Column Name', key: 'column', width: 18 },
+        { header: 'Required', key: 'required', width: 12 },
+        { header: 'Rules & Notes', key: 'notes', width: 58 },
+        { header: 'Active Categories (Store)', key: 'activeCategories', width: 28 },
+        { header: 'Active Brands (Store)', key: 'activeBrands', width: 28 },
+      ],
+      rows: instructionRows,
+    });
+
     return {
-      buffer: Buffer.from(arrayBuffer),
+      buffer: await finalizeWorkbookBuffer(workbook),
       filename: 'retaila2z-item-import-template.xlsx',
     };
   },
