@@ -4,6 +4,7 @@ import { authenticate, authorize, requireStoreAccess, requirePermission } from '
 import { validate } from '../middleware/validate.js';
 import {
   validateListInventory,
+  validateExportInventory,
   validateInventoryItemId,
   validateAdjustInventory,
 } from '../validators/inventoryValidators.js';
@@ -18,8 +19,15 @@ router.use(
   requirePermission('inventory')
 );
 
-// GET /api/inventory
+// GET /api/inventory & /api/inventory/export (Admin only)
 router.get('/', validateListInventory, validate, inventoryController.listInventory);
+router.get(
+  '/export',
+  authorize('admin'),
+  validateExportInventory,
+  validate,
+  inventoryController.exportInventory
+);
 
 // POST /api/inventory/:itemId/adjust
 router.post(

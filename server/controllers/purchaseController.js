@@ -1,4 +1,5 @@
 import purchaseService from '../services/purchaseService.js';
+import { sendExcelBuffer } from '../utils/fileResponse.js';
 
 /**
  * Purchase Controller - Thin Controller Layer.
@@ -24,6 +25,22 @@ export const purchaseController = {
         data: result.purchases,
         pagination: result.pagination,
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * GET /api/purchases/export
+   * Admin only - export filtered purchases as Excel (.xlsx).
+   */
+  async exportPurchases(req, res, next) {
+    try {
+      const result = await purchaseService.exportPurchasesExcel({
+        storeId: req.storeId,
+        filters: req.query,
+      });
+      return sendExcelBuffer(res, result);
     } catch (error) {
       next(error);
     }

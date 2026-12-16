@@ -7,7 +7,8 @@ import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toRupees } from '../utils/money.js';
 import { paginateArray } from '../utils/pagination.js';
-import { daysBetweenInStoreTz } from '../utils/storeDate.js';
+import { daysBetweenInStoreTz, getStoreToday } from '../utils/storeDate.js';
+import { exportToExcelBuffer } from '../utils/excelExport.js';
 import { generateUniqueReceiptNumber } from './salesService.js';
 import auditService from './auditService.js';
 
@@ -20,11 +21,7 @@ function computeOverdueDays(dueDate, now, storeTimezone) {
   return diff > 0 ? diff : 0;
 }
 
-/**
- * Lists customers with open receivables (unpaid or part_paid posted invoices)
- * scoped to the authenticated store.
- */
-export async function listCollectionCustomers({ storeId, query = {} }) {
+async function computeCollectionCustomerRows({ storeId, query = {} }) {
   const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
   const now = new Date();
 
@@ -156,6 +153,25 @@ export async function listCollectionCustomers({ storeId, query = {} }) {
     return (a.name || '').localeCompare(b.name || '');
   });
 
+  return {
+    storeTimezone,
+    filtered,
+    summary: {
+      totalOutstandingPaise: summaryOutstandingPaise,
+      totalOverduePaise: summaryOverduePaise,
+      customersWithOverdueCount,
+      totalCustomersCount: allRows.length,
+    },
+  };
+}
+
+/**
+ * Lists customers with open receivables (unpaid or part_paid posted invoices)
+ * scoped to the authenticated store.
+ */
+export async function listCollectionCustomers({ storeId, query = {} }) {
+  const { filtered, summary } = await computeCollectionCustomerRows({ storeId, query });
+
   const { data: slicedRows, pagination } = paginateArray(filtered, query, {
     defaultLimit: 20,
     maxLimit: 100,
@@ -175,14 +191,39 @@ export async function listCollectionCustomers({ storeId, query = {} }) {
 
   return {
     data: paginatedRows,
-    summary: {
-      totalOutstandingPaise: summaryOutstandingPaise,
-      totalOverduePaise: summaryOverduePaise,
-      customersWithOverdueCount,
-      totalCustomersCount: allRows.length,
-    },
+    summary,
     pagination,
   };
+}
+
+/**
+ * Exports filtered Credit & Collections customer balances as an Excel (.xlsx) workbook for Admin users.
+ * Columns: Customer Name & Mobile, Total Outstanding, Overdue Amount, Oldest Overdue Days.
+ */
+export async function exportCollectionCustomersExcel({ storeId, query = {} }) {
+  const { storeTimezone, filtered } = await computeCollectionCustomerRows({ storeId, query });
+
+  const rows = filtered.map((row) => ({
+    customerNameMobile: row.mobile ? `${row.name} (${row.mobile})` : row.name,
+    totalOutstanding: toRupees(row.totalOutstandingPaise) ?? 0,
+    overdueAmount: toRupees(row.totalOverduePaise) ?? 0,
+    oldestOverdueDays: row.oldestOverdueDays > 0 ? `${row.oldestOverdueDays} days` : '0',
+  }));
+
+  const todayIso = getStoreToday(storeTimezone).isoDateString;
+
+  return exportToExcelBuffer({
+    sheetName: 'Credit & Collections',
+    columns: [
+      { header: 'Customer Name & Mobile', key: 'customerNameMobile', width: 36 },
+      { header: 'Total Outstanding', key: 'totalOutstanding', width: 20, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Overdue Amount', key: 'overdueAmount', width: 18, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Oldest Overdue Days', key: 'oldestOverdueDays', width: 20 },
+    ],
+    rows,
+    filename: `retaila2z-collections-${todayIso}.xlsx`,
+    rightAlignKeys: ['totalOutstanding', 'overdueAmount', 'oldestOverdueDays'],
+  });
 }
 
 /**
@@ -518,6 +559,7 @@ export async function recordReceipt({ storeId, actor, payload = {} }) {
 
 export default {
   listCollectionCustomers,
+  exportCollectionCustomersExcel,
   listCustomerOpenInvoices,
   recordReceipt,
 };

@@ -5,9 +5,34 @@ import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { paginateQuery } from '../utils/pagination.js';
 import stockService from './stockService.js';
+import { getStoreToday } from '../utils/storeDate.js';
+import { exportToExcelBuffer } from '../utils/excelExport.js';
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildInventoryListQuery(storeObjectId, filters = {}) {
+  const query = {};
+  if (filters.search && String(filters.search).trim()) {
+    const term = String(filters.search).trim();
+    const regex = new RegExp(escapeRegex(term), 'i');
+    query.$or = [{ name: regex }, { productCode: regex }];
+  }
+
+  if (filters.categoryId && String(filters.categoryId).trim() && filters.categoryId !== 'all') {
+    const rawCategoryId = String(filters.categoryId).trim();
+    if (!mongoose.Types.ObjectId.isValid(rawCategoryId)) {
+      throw new AppError('Invalid category', 400);
+    }
+    query.categoryId = new mongoose.Types.ObjectId(rawCategoryId);
+  }
+
+  if (filters.status && ['draft', 'active', 'inactive'].includes(filters.status)) {
+    query.status = filters.status;
+  }
+
+  return scopeToStore(query, storeObjectId);
 }
 
 /**
@@ -51,26 +76,7 @@ export const inventoryService = {
     }
 
     // 2. Build filtered query for paginated table
-    const query = {};
-    if (filters.search && String(filters.search).trim()) {
-      const term = String(filters.search).trim();
-      const regex = new RegExp(escapeRegex(term), 'i');
-      query.$or = [{ name: regex }, { productCode: regex }];
-    }
-
-    if (filters.categoryId && String(filters.categoryId).trim() && filters.categoryId !== 'all') {
-      const rawCategoryId = String(filters.categoryId).trim();
-      if (!mongoose.Types.ObjectId.isValid(rawCategoryId)) {
-        throw new AppError('Invalid category', 400);
-      }
-      query.categoryId = new mongoose.Types.ObjectId(rawCategoryId);
-    }
-
-    if (filters.status && ['draft', 'active', 'inactive'].includes(filters.status)) {
-      query.status = filters.status;
-    }
-
-    const scopedQuery = scopeToStore(query, storeObjectId);
+    const scopedQuery = buildInventoryListQuery(storeObjectId, filters);
 
     const { docs: items, pagination: paginationMeta } = await paginateQuery(Item, scopedQuery, {
       query: pagination,
@@ -119,6 +125,53 @@ export const inventoryService = {
       ...paginationMeta,
       pagination: paginationMeta,
     };
+  },
+
+  /**
+   * Exports filtered inventory balances as an Excel (.xlsx) workbook for Admin users.
+   * Columns: Item Name & Code, Category, Current Stock.
+   */
+  async exportInventoryExcel({ storeId, store = null, filters = {} }) {
+    const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+    let timezone = store?.timezone;
+    if (!timezone) {
+      const storeDoc = await Store.findById(storeObjectId).select('timezone').lean();
+      timezone = storeDoc?.timezone || 'Asia/Kolkata';
+    }
+
+    const scopedQuery = buildInventoryListQuery(storeObjectId, filters);
+    const items = await Item.find(scopedQuery)
+      .sort({ name: 1, createdAt: -1 })
+      .populate({ path: 'categoryId', select: 'name' })
+      .select('name productCode categoryId sellingUnit')
+      .lean();
+
+    const itemIds = items.map((i) => i._id);
+    const stockMap = await stockService.getStockBalances(storeObjectId, itemIds);
+
+    const rows = items.map((item) => {
+      const qty = Number(stockMap[String(item._id)] ?? 0);
+      const unit = item.sellingUnit || 'PCS';
+      return {
+        itemNameAndCode: item.productCode ? `${item.name} (${item.productCode})` : item.name,
+        category: item.categoryId?.name || '—',
+        currentStock: `${qty} ${unit}`,
+      };
+    });
+
+    const todayIso = getStoreToday(timezone).isoDateString;
+
+    return exportToExcelBuffer({
+      sheetName: 'Inventory',
+      columns: [
+        { header: 'Item Name & Code', key: 'itemNameAndCode', width: 42 },
+        { header: 'Category', key: 'category', width: 24 },
+        { header: 'Current Stock', key: 'currentStock', width: 18 },
+      ],
+      rows,
+      filename: `retaila2z-inventory-${todayIso}.xlsx`,
+      rightAlignKeys: ['currentStock'],
+    });
   },
 
   /**

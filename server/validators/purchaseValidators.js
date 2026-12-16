@@ -197,7 +197,7 @@ export const validateCancelPurchase = [
     .withMessage('Cancel reason is mandatory (minimum 5 characters)'),
 ];
 
-export const validateListPurchases = [
+const purchaseFilterValidators = [
   query('supplierId')
     .optional({ nullable: true, checkFalsy: true })
     .custom(isValidObjectId)
@@ -217,6 +217,10 @@ export const validateListPurchases = [
     .optional({ nullable: true, checkFalsy: true })
     .isISO8601()
     .withMessage('Invalid toDate format'),
+];
+
+export const validateListPurchases = [
+  ...purchaseFilterValidators,
 
   query('page')
     .optional({ nullable: true, checkFalsy: true })
@@ -228,4 +232,6 @@ export const validateListPurchases = [
     .isInt({ min: 1, max: 100 })
     .withMessage('Limit must be between 1 and 100'),
 ];
+
+export const validateExportPurchases = [...purchaseFilterValidators];
 

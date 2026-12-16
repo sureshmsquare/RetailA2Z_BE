@@ -1,6 +1,7 @@
 import itemService from '../services/itemService.js';
 import stockService from '../services/stockService.js';
 import { serializeItemForRole, serializeItemListForRole } from '../utils/serializer.js';
+import { sendExcelBuffer } from '../utils/fileResponse.js';
 
 /**
  * Item Controller - Thin Controller Layer.
@@ -177,6 +178,22 @@ export const itemController = {
   },
 
   /**
+   * GET /api/items/export
+   * Admin only - export filtered items as Excel (.xlsx).
+   */
+  async exportItems(req, res, next) {
+    try {
+      const result = await itemService.exportItemsExcel({
+        storeId: req.storeId,
+        filters: req.query,
+      });
+      return sendExcelBuffer(res, result);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * GET /api/items/search
    * Admin and Salesman
    */
@@ -198,6 +215,22 @@ export const itemController = {
         data: serializedItems,
         pagination: result.pagination,
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * GET /api/items/export
+   * Admin only - export filtered items as Excel (.xlsx).
+   */
+  async exportItems(req, res, next) {
+    try {
+      const result = await itemService.exportItemsExcel({
+        storeId: req.storeId,
+        filters: req.query,
+      });
+      return sendExcelBuffer(res, result);
     } catch (error) {
       next(error);
     }

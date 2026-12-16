@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import Item, { buildItemSpecKey } from '../models/Item.js';
 import Category from '../models/Category.js';
 import Brand from '../models/Brand.js';
+import Store from '../models/Store.js';
 import Counter, { ITEM_CODE_COUNTER_KEY, ITEM_CODE_START_SEQ } from '../models/Counter.js';
 import PriceHistory from '../models/PriceHistory.js';
 import StockMovement from '../models/StockMovement.js';
@@ -11,6 +12,58 @@ import { toPaise, toRupees } from '../utils/money.js';
 import { paginateQuery } from '../utils/pagination.js';
 import auditService from './auditService.js';
 import stockService from './stockService.js';
+import { getStoreToday } from '../utils/storeDate.js';
+import { exportToExcelBuffer } from '../utils/excelExport.js';
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildItemListQuery(storeId, filters = {}) {
+  const query = {};
+
+  if (filters.search && filters.search.trim()) {
+    const term = escapeRegex(filters.search.trim());
+    const regex = new RegExp(term, 'i');
+    query.$or = [{ productCode: regex }, { name: regex }];
+  }
+
+  const rawBrandId = filters.brandId || filters.brand;
+  if (rawBrandId && String(rawBrandId).trim()) {
+    const cleanBrandId = String(rawBrandId).trim();
+    if (!mongoose.Types.ObjectId.isValid(cleanBrandId)) {
+      throw new AppError('Invalid brand', 400);
+    }
+    query.brandId = new mongoose.Types.ObjectId(cleanBrandId);
+  }
+  if (filters.categoryId && String(filters.categoryId).trim()) {
+    const rawCategoryId = String(filters.categoryId).trim();
+    if (!mongoose.Types.ObjectId.isValid(rawCategoryId)) {
+      throw new AppError('Invalid category', 400);
+    }
+    query.categoryId = new mongoose.Types.ObjectId(rawCategoryId);
+  }
+  if (filters.status && filters.status !== 'all') {
+    query.status = filters.status;
+  }
+
+  return scopeToStore(query, storeId);
+}
+
+const ITEM_STATUS_LABELS = {
+  active: 'Active',
+  draft: 'Draft',
+  inactive: 'Inactive',
+};
+
+function formatItemVariantLabel(item) {
+  const details = [
+    item.brand?.name,
+    item.category?.name,
+    [item.classSeries, item.size, item.length, item.variant].filter(Boolean).join(', '),
+  ].filter(Boolean);
+  return details.length > 0 ? `${item.name} (${details.join(' • ')})` : item.name;
+}
 
 const MAX_CODE_GEN_ATTEMPTS = 20;
 
@@ -769,34 +822,7 @@ export const itemService = {
    * Admin listing with search, filters, pagination, and stock balances.
    */
   async listItems({ storeId, filters = {}, pagination = {}, session = null }) {
-    const query = {};
-
-    // Search by productCode or name
-    if (filters.search && filters.search.trim()) {
-      const term = filters.search.trim();
-      const regex = new RegExp(term, 'i');
-      query.$or = [{ productCode: regex }, { name: regex }];
-    }
-
-    if (filters.brandId && String(filters.brandId).trim()) {
-      const rawBrandId = String(filters.brandId).trim();
-      if (!mongoose.Types.ObjectId.isValid(rawBrandId)) {
-        throw new AppError('Invalid brand', 400);
-      }
-      query.brandId = new mongoose.Types.ObjectId(rawBrandId);
-    }
-    if (filters.categoryId && String(filters.categoryId).trim()) {
-      const rawCategoryId = String(filters.categoryId).trim();
-      if (!mongoose.Types.ObjectId.isValid(rawCategoryId)) {
-        throw new AppError('Invalid category', 400);
-      }
-      query.categoryId = new mongoose.Types.ObjectId(rawCategoryId);
-    }
-    if (filters.status) {
-      query.status = filters.status;
-    }
-
-    const scopedQuery = scopeToStore(query, storeId);
+    const scopedQuery = buildItemListQuery(storeId, filters);
 
     const { docs: items, pagination: paginationMeta } = await paginateQuery(Item, scopedQuery, {
       query: pagination,
@@ -819,6 +845,60 @@ export const itemService = {
       ...paginationMeta,
       pagination: paginationMeta,
     };
+  },
+
+  /**
+   * Exports filtered Item Master catalog as an Excel (.xlsx) workbook for Admin users.
+   * Columns: Code, Item / Variant, MRP, Selling Price, Status, Stock.
+   */
+  async exportItemsExcel({ storeId, filters = {} }) {
+    const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+    const [store, items] = await Promise.all([
+      Store.findById(storeObjectId).select('timezone').lean(),
+      Item.find(buildItemListQuery(storeObjectId, filters))
+        .sort({ createdAt: -1 })
+        .populate([
+          { path: 'categoryId', select: 'name' },
+          { path: 'brandId', select: 'name' },
+        ])
+        .lean(),
+    ]);
+
+    const storeTimezone = store?.timezone || 'Asia/Kolkata';
+    const itemIds = items.map((i) => i._id);
+    const stockMap = await stockService.getStockBalances(storeObjectId, itemIds);
+    const formatted = items.map((item) =>
+      formatItemForResponse(item, stockMap[String(item._id)] || 0)
+    );
+
+    const rows = formatted.map((item) => ({
+      code: item.productCode || '',
+      itemVariant: formatItemVariantLabel(item),
+      mrp: item.mrp !== null && item.mrp !== undefined ? item.mrp : '—',
+      sellingPrice:
+        item.sellingPrice !== null && item.sellingPrice !== undefined
+          ? item.sellingPrice
+          : 'Not set',
+      status: ITEM_STATUS_LABELS[item.status] || item.status || 'Draft',
+      stock: `${item.stockBalance || 0} ${item.sellingUnit || 'PCS'}`,
+    }));
+
+    const todayIso = getStoreToday(storeTimezone).isoDateString;
+
+    return exportToExcelBuffer({
+      sheetName: 'Item Master',
+      columns: [
+        { header: 'Code', key: 'code', width: 16 },
+        { header: 'Item / Variant', key: 'itemVariant', width: 42 },
+        { header: 'MRP', key: 'mrp', width: 14, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Selling Price', key: 'sellingPrice', width: 16, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Status', key: 'status', width: 12 },
+        { header: 'Stock', key: 'stock', width: 14 },
+      ],
+      rows,
+      filename: `retaila2z-items-${todayIso}.xlsx`,
+      rightAlignKeys: ['mrp', 'sellingPrice', 'stock'],
+    });
   },
 
   /**
