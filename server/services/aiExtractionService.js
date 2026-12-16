@@ -1,6 +1,5 @@
 import path from 'path';
 import OpenAI from 'openai';
-import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
 import { AppError } from '../utils/AppError.js';
 
@@ -88,13 +87,15 @@ export function normalizeExtractedItemsText(rawOutput) {
 }
 
 async function defaultPdfExtractor(buffer) {
-  const parser = new PDFParse({ data: buffer });
-  try {
-    const result = await parser.getText();
-    return result?.text || '';
-  } finally {
-    await parser.destroy();
+  const { extractText } = await import('unpdf');
+  const input = Buffer.isBuffer(buffer)
+    ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+    : buffer;
+  const pdfData = await extractText(input, { mergePages: true });
+  if (Array.isArray(pdfData?.text)) {
+    return pdfData.text.join('\n');
   }
+  return pdfData?.text || '';
 }
 
 async function defaultDocxExtractor(buffer) {
