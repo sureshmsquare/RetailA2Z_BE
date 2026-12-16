@@ -3,6 +3,13 @@ import mongoose from 'mongoose';
 
 const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(String(value));
 
+const collectionsCustomerFilterValidators = [
+  query('overdueOnly')
+    .optional()
+    .isIn(['true', 'false', '1', '0', true, false])
+    .withMessage('overdueOnly must be a boolean'),
+];
+
 export const validateListCollectionCustomers = [
   query('page')
     .optional()
@@ -14,11 +21,10 @@ export const validateListCollectionCustomers = [
     .isInt({ min: 1, max: 100 })
     .withMessage('Limit must be between 1 and 100'),
 
-  query('overdueOnly')
-    .optional()
-    .isIn(['true', 'false', '1', '0', true, false])
-    .withMessage('overdueOnly must be a boolean'),
+  ...collectionsCustomerFilterValidators,
 ];
+
+export const validateExportCollectionCustomers = [...collectionsCustomerFilterValidators];
 
 export const validateCustomerIdParam = [
   param('customerId')

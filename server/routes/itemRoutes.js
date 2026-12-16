@@ -58,8 +58,9 @@ router.post(
   importController.cancelImport
 );
 
-// 3. Admin Item Master Listing & Creation
+// 3. Admin Item Master Listing, Export & Creation (export placed before /:id)
 router.get('/', authorize('admin'), itemController.listItems);
+router.get('/export', authorize('admin'), itemController.exportItems);
 router.post('/', authorize('admin'), validateCreateItem, validate, itemController.createItem);
 
 // 4. Item Detail & Sub-resources

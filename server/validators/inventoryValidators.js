@@ -3,6 +3,13 @@ import mongoose from 'mongoose';
 
 const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(String(value));
 
+const inventoryFilterValidators = [
+  query('categoryId')
+    .optional({ values: 'falsy' })
+    .custom((val) => val === 'all' || isValidObjectId(val))
+    .withMessage('Invalid category ID format'),
+];
+
 export const validateListInventory = [
   query('page')
     .optional()
@@ -12,11 +19,10 @@ export const validateListInventory = [
     .optional()
     .isInt({ min: 1, max: 100 })
     .withMessage('Limit must be between 1 and 100'),
-  query('categoryId')
-    .optional({ values: 'falsy' })
-    .custom((val) => val === 'all' || isValidObjectId(val))
-    .withMessage('Invalid category ID format'),
+  ...inventoryFilterValidators,
 ];
+
+export const validateExportInventory = [...inventoryFilterValidators];
 
 export const validateInventoryItemId = [
   param('itemId')

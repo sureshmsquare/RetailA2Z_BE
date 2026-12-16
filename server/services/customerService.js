@@ -11,10 +11,13 @@ import Counter, {
   CUSTOMER_CODE_COUNTER_KEY,
   CUSTOMER_CODE_START_SEQ,
 } from '../models/Counter.js';
+import Store from '../models/Store.js';
 import { scopeToStore } from '../middleware/auth.js';
 import { AppError } from '../utils/AppError.js';
 import { toPaise } from '../utils/money.js';
 import { parsePagination, buildPaginationMeta, paginateQuery } from '../utils/pagination.js';
+import { getStoreToday } from '../utils/storeDate.js';
+import { exportToExcelBuffer } from '../utils/excelExport.js';
 import auditService from './auditService.js';
 import { getCustomerBalancesMap } from './customerCreditAdapter.js';
 
@@ -330,10 +333,9 @@ export const customerService = {
    * Lists customers with search (name or mobile), filtering (credit_enabled, is_active, overdue_only),
    * sorting, and pagination.
    */
-  async listCustomers({ storeId, filters = {}, pagination = {}, session = null }) {
+  async prepareCustomerListQuery({ storeId, filters = {}, session = null }) {
     const query = {};
 
-    // 1. Text search across customer code, name, business, gst, locality or mobile
     const search = String(filters.search || filters.q || '').trim();
     if (search) {
       const searchRegex = new RegExp(escapeRegex(search), 'i');
@@ -365,21 +367,18 @@ export const customerService = {
       }
     }
 
-    // 2. Filter by creditEnabled
     const creditEnabledFilter =
       filters.credit_enabled !== undefined ? filters.credit_enabled : filters.creditEnabled;
     if (creditEnabledFilter !== undefined && creditEnabledFilter !== '') {
       query.creditEnabled = String(creditEnabledFilter) === 'true';
     }
 
-    // 3. Filter by isActive
     const isActiveFilter =
       filters.is_active !== undefined ? filters.is_active : filters.isActive;
     if (isActiveFilter !== undefined && isActiveFilter !== '') {
       query.isActive = String(isActiveFilter) === 'true';
     }
 
-    // 4. Filter by overdue_only (customers with at least one overdue posted open invoice)
     const overdueOnlyFilter =
       filters.overdue_only !== undefined ? filters.overdue_only : filters.overdueOnly;
     const isOverdueOnly =
@@ -396,39 +395,57 @@ export const customerService = {
       }
 
       if (overdueCustomerIds.length === 0) {
-        const { page, limit } = parsePagination(pagination, { defaultLimit: 20, maxLimit: 100 });
-        const paginationMeta = buildPaginationMeta({ page, limit, total: 0 });
-        return {
-          customers: [],
-          ...paginationMeta,
-          pagination: paginationMeta,
-        };
+        return { empty: true, precomputedBalancesMap };
       }
 
       query._id = { $in: overdueCustomerIds };
     }
 
-    const scopedQuery = scopeToStore(query, storeId);
-
-    // Sorting
     const sortField = filters.sortBy || filters.sort || 'createdAt';
     const sortOrder = String(filters.sortOrder || filters.order || 'desc').toLowerCase() === 'asc' ? 1 : -1;
-    const sort = { [sortField]: sortOrder };
 
-    const { docs: customers, pagination: paginationMeta } = await paginateQuery(Customer, scopedQuery, {
-      query: pagination,
-      defaultLimit: 20,
-      maxLimit: 100,
-      sort,
-      lean: true,
-      session,
-    });
+    return {
+      empty: false,
+      scopedQuery: scopeToStore(query, storeId),
+      sort: { [sortField]: sortOrder },
+      precomputedBalancesMap,
+    };
+  },
+
+  /**
+   * Lists customers with search (name or mobile), filtering (credit_enabled, is_active, overdue_only),
+   * sorting, and pagination.
+   */
+  async listCustomers({ storeId, filters = {}, pagination = {}, session = null }) {
+    const prepared = await this.prepareCustomerListQuery({ storeId, filters, session });
+    if (prepared.empty) {
+      const { page, limit } = parsePagination(pagination, { defaultLimit: 20, maxLimit: 100 });
+      const paginationMeta = buildPaginationMeta({ page, limit, total: 0 });
+      return {
+        customers: [],
+        ...paginationMeta,
+        pagination: paginationMeta,
+      };
+    }
+
+    const { docs: customers, pagination: paginationMeta } = await paginateQuery(
+      Customer,
+      prepared.scopedQuery,
+      {
+        query: pagination,
+        defaultLimit: 20,
+        maxLimit: 100,
+        sort: prepared.sort,
+        lean: true,
+        session,
+      }
+    );
 
     const formattedCustomers = await formatCustomersWithBalances(
       storeId,
       customers,
       session,
-      precomputedBalancesMap
+      prepared.precomputedBalancesMap
     );
 
     return {
@@ -436,6 +453,68 @@ export const customerService = {
       ...paginationMeta,
       pagination: paginationMeta,
     };
+  },
+
+  /**
+   * Exports filtered customers as an Excel (.xlsx) workbook for Admin users.
+   * Columns: Name, Mobile, Locality, Credit Terms, Credit Limit, Outstanding, Overdue, Oldest Overdue, Status.
+   */
+  async exportCustomersExcel({ storeId, filters = {} }) {
+    const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+    const [store, prepared] = await Promise.all([
+      Store.findById(storeObjectId).select('timezone').lean(),
+      this.prepareCustomerListQuery({ storeId: storeObjectId, filters }),
+    ]);
+
+    const storeTimezone = store?.timezone || 'Asia/Kolkata';
+    let formattedCustomers = [];
+
+    if (!prepared.empty) {
+      const customers = await Customer.find(prepared.scopedQuery)
+        .sort(prepared.sort)
+        .lean();
+      formattedCustomers = await formatCustomersWithBalances(
+        storeObjectId,
+        customers,
+        null,
+        prepared.precomputedBalancesMap
+      );
+    }
+
+    const rows = formattedCustomers.map((c) => ({
+      name: c.businessName ? `${c.name} (${c.businessName})` : c.name,
+      mobile: c.normalizedMobile || c.mobile || '',
+      locality: c.locality || '—',
+      creditTerms: c.creditTermsLabel || 'No credit',
+      creditLimit: c.creditEnabled ? (c.creditLimit ?? 0) : '—',
+      outstanding: c.outstandingAmount ?? 0,
+      overdue: c.overdueAmount ?? 0,
+      oldestOverdue:
+        (c.overdueAmount ?? 0) > 0 && (c.oldestOverdueDays ?? 0) > 0
+          ? `${c.oldestOverdueDays} days`
+          : '0',
+      status: c.isActive ? 'Active' : 'Inactive',
+    }));
+
+    const todayIso = getStoreToday(storeTimezone).isoDateString;
+
+    return exportToExcelBuffer({
+      sheetName: 'Customer Master',
+      columns: [
+        { header: 'Name', key: 'name', width: 32 },
+        { header: 'Mobile', key: 'mobile', width: 16 },
+        { header: 'Locality', key: 'locality', width: 22 },
+        { header: 'Credit Terms', key: 'creditTerms', width: 16 },
+        { header: 'Credit Limit', key: 'creditLimit', width: 16, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Outstanding', key: 'outstanding', width: 16, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Overdue', key: 'overdue', width: 16, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Oldest Overdue', key: 'oldestOverdue', width: 16 },
+        { header: 'Status', key: 'status', width: 12 },
+      ],
+      rows,
+      filename: `retaila2z-customers-${todayIso}.xlsx`,
+      rightAlignKeys: ['creditLimit', 'outstanding', 'overdue', 'oldestOverdue'],
+    });
   },
 
   /**

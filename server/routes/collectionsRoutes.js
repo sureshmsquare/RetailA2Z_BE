@@ -4,6 +4,7 @@ import { validate } from '../middleware/validate.js';
 import collectionsController from '../controllers/collectionsController.js';
 import {
   validateListCollectionCustomers,
+  validateExportCollectionCustomers,
   validateCustomerIdParam,
   validateRecordReceipt,
 } from '../validators/collectionsValidators.js';
@@ -26,6 +27,14 @@ router.get(
   validateListCollectionCustomers,
   validate,
   collectionsController.listCustomers
+);
+
+router.get(
+  '/customers/export',
+  authorize('admin'),
+  validateExportCollectionCustomers,
+  validate,
+  collectionsController.exportCustomers
 );
 
 router.get(

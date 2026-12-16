@@ -1,4 +1,5 @@
 import collectionsService from '../services/collectionsService.js';
+import { sendExcelBuffer } from '../utils/fileResponse.js';
 
 export const listCustomers = async (req, res, next) => {
   try {
@@ -59,8 +60,21 @@ export const recordReceipt = async (req, res, next) => {
   }
 };
 
+export const exportCustomers = async (req, res, next) => {
+  try {
+    const result = await collectionsService.exportCollectionCustomersExcel({
+      storeId: req.storeId,
+      query: req.query || {},
+    });
+    return sendExcelBuffer(res, result);
+  } catch (err) {
+    next(err);
+  }
+};
+
 export default {
   listCustomers,
+  exportCustomers,
   listCustomerInvoices,
   recordReceipt,
 };

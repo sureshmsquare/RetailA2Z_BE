@@ -1,4 +1,5 @@
 import inventoryService from '../services/inventoryService.js';
+import { sendExcelBuffer } from '../utils/fileResponse.js';
 
 /**
  * Inventory Controller - Thin Controller Layer.
@@ -24,6 +25,22 @@ export const inventoryController = {
         summary: result.summary,
         pagination: result.pagination,
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * GET /api/inventory/export (Admin only)
+   */
+  async exportInventory(req, res, next) {
+    try {
+      const result = await inventoryService.exportInventoryExcel({
+        storeId: req.storeId,
+        store: req.store,
+        filters: req.query,
+      });
+      return sendExcelBuffer(res, result);
     } catch (error) {
       next(error);
     }

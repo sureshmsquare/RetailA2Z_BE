@@ -66,11 +66,17 @@ router.post(
   customerController.cancelImport
 );
 
-// 2. Customer Directory Listing & Creation
+// 2. Customer Directory Listing, Export & Creation (export placed before /:id)
 router.get(
   '/',
   authorize('admin', 'salesman', 'collections'),
   customerController.listCustomers
+);
+
+router.get(
+  '/export',
+  authorize('admin'),
+  customerController.exportCustomers
 );
 
 router.post(

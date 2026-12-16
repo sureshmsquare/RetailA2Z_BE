@@ -10,6 +10,7 @@ import {
   validateReceivePurchase,
   validateCancelPurchase,
   validateListPurchases,
+  validateExportPurchases,
 } from '../validators/purchaseValidators.js';
 
 const router = Router();
@@ -18,8 +19,9 @@ const router = Router();
 // Salesman and collections receive 403 on all purchase endpoints.
 router.use(authenticate, requireStoreAccess, authorize('admin'));
 
-// List purchases with search, filter, and pagination
+// List & Export purchases (export placed before /:id)
 router.get('/', validateListPurchases, validate, purchaseController.listPurchases);
+router.get('/export', validateExportPurchases, validate, purchaseController.exportPurchases);
 
 // Create draft purchase
 router.post('/', validateCreatePurchaseDraft, validate, purchaseController.createDraft);

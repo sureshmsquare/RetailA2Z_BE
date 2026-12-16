@@ -13,6 +13,59 @@ import { AppError } from '../utils/AppError.js';
 import { toPaise, toRupees } from '../utils/money.js';
 import { paginateQuery } from '../utils/pagination.js';
 import { computeLineAmount, computePurchaseTotal } from '../utils/purchaseTotals.js';
+import { getStoreToday } from '../utils/storeDate.js';
+import { exportToExcelBuffer } from '../utils/excelExport.js';
+
+const PURCHASE_STATUS_LABELS = {
+  draft: 'Draft',
+  partially_received: 'Partially Received',
+  posted: 'Posted',
+  cancelled: 'Cancelled',
+};
+
+function buildPurchaseListQuery(storeId, filters = {}) {
+  const query = {};
+
+  if (filters.supplierId && String(filters.supplierId).trim()) {
+    if (mongoose.Types.ObjectId.isValid(String(filters.supplierId).trim())) {
+      query.supplierId = new mongoose.Types.ObjectId(String(filters.supplierId).trim());
+    }
+  }
+
+  if (filters.status && ['draft', 'partially_received', 'posted', 'cancelled'].includes(filters.status)) {
+    query.status = filters.status;
+  }
+
+  if (filters.fromDate || filters.toDate) {
+    query.receivedDate = {};
+    if (filters.fromDate) {
+      query.receivedDate.$gte = new Date(filters.fromDate);
+    }
+    if (filters.toDate) {
+      query.receivedDate.$lte = new Date(filters.toDate);
+    }
+  }
+
+  if (filters.search && String(filters.search).trim()) {
+    const term = escapeRegex(String(filters.search).trim());
+    const regex = new RegExp(term, 'i');
+    query.$or = [{ purchaseNumber: regex }, { supplierInvoiceNo: regex }];
+  }
+
+  return scopeToStore(query, storeId);
+}
+
+function formatPurchaseDateForExport(dateVal, timezone = 'Asia/Kolkata') {
+  if (!dateVal) return '—';
+  const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
+  if (isNaN(d.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: timezone,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(d);
+}
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1001,35 +1054,7 @@ export const purchaseService = {
    * Lists purchases for a store with filtering, pagination, and sorting.
    */
   async listPurchases({ storeId, filters = {}, pagination = {}, session = null }) {
-    const query = {};
-
-    if (filters.supplierId && String(filters.supplierId).trim()) {
-      if (mongoose.Types.ObjectId.isValid(String(filters.supplierId).trim())) {
-        query.supplierId = new mongoose.Types.ObjectId(String(filters.supplierId).trim());
-      }
-    }
-
-    if (filters.status && ['draft', 'partially_received', 'posted', 'cancelled'].includes(filters.status)) {
-      query.status = filters.status;
-    }
-
-    if (filters.fromDate || filters.toDate) {
-      query.receivedDate = {};
-      if (filters.fromDate) {
-        query.receivedDate.$gte = new Date(filters.fromDate);
-      }
-      if (filters.toDate) {
-        query.receivedDate.$lte = new Date(filters.toDate);
-      }
-    }
-
-    if (filters.search && String(filters.search).trim()) {
-      const term = escapeRegex(String(filters.search).trim());
-      const regex = new RegExp(term, 'i');
-      query.$or = [{ purchaseNumber: regex }, { supplierInvoiceNo: regex }];
-    }
-
-    const scopedQuery = scopeToStore(query, storeId);
+    const scopedQuery = buildPurchaseListQuery(storeId, filters);
 
     const { docs: purchases, pagination: paginationMeta } = await paginateQuery(Purchase, scopedQuery, {
       query: {
@@ -1048,6 +1073,51 @@ export const purchaseService = {
       ...paginationMeta,
       pagination: paginationMeta,
     };
+  },
+
+  /**
+   * Exports filtered purchases as an Excel (.xlsx) workbook for Admin users.
+   * Columns: Purchase No., Supplier, Supplier Invoice No., Received Date, Items, Total (₹), Status.
+   */
+  async exportPurchasesExcel({ storeId, filters = {} }) {
+    const storeObjectId = new mongoose.Types.ObjectId(String(storeId));
+    const store = await Store.findById(storeObjectId).select('timezone').lean();
+    const storeTimezone = store?.timezone || 'Asia/Kolkata';
+
+    const scopedQuery = buildPurchaseListQuery(storeObjectId, filters);
+    const purchases = await Purchase.find(scopedQuery)
+      .sort({ receivedDate: -1, createdAt: -1 })
+      .populate({ path: 'supplierId', select: 'name' })
+      .select('purchaseNumber supplierId supplierInvoiceNo receivedDate lines totalPaise status')
+      .lean();
+
+    const rows = purchases.map((p) => ({
+      purchaseNumber: p.purchaseNumber || 'Draft',
+      supplier: p.supplierId?.name || '—',
+      supplierInvoiceNo: p.supplierInvoiceNo || '—',
+      receivedDate: formatPurchaseDateForExport(p.receivedDate, storeTimezone),
+      itemsCount: Array.isArray(p.lines) ? p.lines.length : 0,
+      total: toRupees(p.totalPaise) ?? 0,
+      status: PURCHASE_STATUS_LABELS[p.status] || p.status || 'Draft',
+    }));
+
+    const todayIso = getStoreToday(storeTimezone).isoDateString;
+
+    return exportToExcelBuffer({
+      sheetName: 'Purchases',
+      columns: [
+        { header: 'Purchase No.', key: 'purchaseNumber', width: 18 },
+        { header: 'Supplier', key: 'supplier', width: 28 },
+        { header: 'Supplier Invoice No.', key: 'supplierInvoiceNo', width: 22 },
+        { header: 'Received Date', key: 'receivedDate', width: 16 },
+        { header: 'Items', key: 'itemsCount', width: 10 },
+        { header: 'Total (₹)', key: 'total', width: 16, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Status', key: 'status', width: 18 },
+      ],
+      rows,
+      filename: `retaila2z-purchases-${todayIso}.xlsx`,
+      rightAlignKeys: ['itemsCount', 'total'],
+    });
   },
 
   /**

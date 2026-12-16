@@ -55,6 +55,22 @@ export const customerController = {
   },
 
   /**
+   * GET /api/customers/export
+   * Admin only - export filtered customers as Excel (.xlsx).
+   */
+  async exportCustomers(req, res, next) {
+    try {
+      const result = await customerService.exportCustomersExcel({
+        storeId: req.storeId,
+        filters: req.query,
+      });
+      return sendExcelBuffer(res, result);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * GET /api/customers/lookup?mobile=
    * Admin, Sales Staff, Collections Staff
    */
