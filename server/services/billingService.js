@@ -1538,6 +1538,7 @@ export const billingService = {
         sellingPricePaise: { $ne: null },
         $or: [
           { productCode: new RegExp(escapeRegex(trimmed), 'i') },
+          { barcode: new RegExp(escapeRegex(trimmed), 'i') },
           { name: { $all: wordRegexes } },
         ],
       },
@@ -1549,11 +1550,19 @@ export const billingService = {
       .populate('categoryId', 'name')
       .lean();
 
-    // Sort exact productCode match first
+    // Sort exact productCode or barcode match first
     const cleanLower = trimmed.toLowerCase();
     items.sort((a, b) => {
-      const aExact = a.productCode.toLowerCase() === cleanLower ? 1 : 0;
-      const bExact = b.productCode.toLowerCase() === cleanLower ? 1 : 0;
+      const aExact =
+        a.productCode.toLowerCase() === cleanLower ||
+        String(a.barcode || '').toLowerCase() === cleanLower
+          ? 1
+          : 0;
+      const bExact =
+        b.productCode.toLowerCase() === cleanLower ||
+        String(b.barcode || '').toLowerCase() === cleanLower
+          ? 1
+          : 0;
       if (aExact !== bExact) return bExact - aExact;
       const aStarts = a.productCode.toLowerCase().startsWith(cleanLower) ? 1 : 0;
       const bStarts = b.productCode.toLowerCase().startsWith(cleanLower) ? 1 : 0;

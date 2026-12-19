@@ -63,6 +63,12 @@ const itemSchema = new mongoose.Schema(
       required: [true, 'Product code is required'],
       trim: true,
     },
+    barcode: {
+      type: String,
+      trim: true,
+      maxlength: [64, 'Barcode cannot exceed 64 characters'],
+      default: undefined,
+    },
     codeSource: {
       type: String,
       enum: ['auto', 'manual', 'import'],
@@ -169,6 +175,15 @@ const itemSchema = new mongoose.Schema(
 
 // Compound Unique Index: productCode must be unique within a store
 itemSchema.index({ storeId: 1, productCode: 1 }, { unique: true });
+
+// Per-store sparse unique index for non-empty barcode values
+itemSchema.index(
+  { storeId: 1, barcode: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { barcode: { $type: 'string', $gt: '' } },
+  }
+);
 
 // Performance indexes for search and filtering
 itemSchema.index({ storeId: 1, name: 1 });

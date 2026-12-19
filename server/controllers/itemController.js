@@ -237,6 +237,96 @@ export const itemController = {
   },
 
   /**
+   * GET /api/items/scan/:code
+   * Admin and Salesman - exact match on barcode, fallback to productCode for active store items
+   */
+  async scanItem(req, res, next) {
+    try {
+      const item = await itemService.scanItemByCode({
+        storeId: req.storeId,
+        code: req.params.code,
+      });
+
+      const serialized = serializeItemForRole(item, req.user?.role);
+
+      return res.status(200).json({
+        success: true,
+        data: serialized,
+        item: serialized,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * POST /api/items/generate-barcode
+   * Admin only - generates a unique internal EAN-13 barcode (prefix "20") for the store.
+   * When itemId is supplied, persists the generated barcode directly to Item.barcode in DB.
+   */
+  async generateBarcode(req, res, next) {
+    try {
+      const itemId = req.body?.itemId ? String(req.body.itemId).trim() : null;
+      const confirmReplace = Boolean(req.body?.confirmReplace);
+      const actor = req.user?._id || req.user?.id || null;
+
+      if (itemId) {
+        const { barcode, item } = await itemService.assignGeneratedBarcode({
+          storeId: req.storeId,
+          itemId,
+          confirmReplace,
+          actor,
+        });
+
+        return res.status(200).json({
+          success: true,
+          barcode,
+          data: { barcode, item },
+        });
+      }
+
+      const barcode = await itemService.generateInternalBarcode({
+        storeId: req.storeId,
+      });
+
+      return res.status(200).json({
+        success: true,
+        barcode,
+        data: { barcode },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * GET /api/items/:id/barcode-label?type=png|qr|zpl&size=50x30
+   * Admin only - downloads printable barcode/QR PNG or Zebra ZPL label
+   */
+  async downloadBarcodeLabel(req, res, next) {
+    try {
+      const actor = req.user?._id || req.user?.id || null;
+      const { buffer, contentType, filename, code } = await itemService.generateBarcodeLabel({
+        storeId: req.storeId,
+        itemId: req.params.id,
+        actor,
+        type: req.query.type || 'png',
+        size: req.query.size || '50x30',
+      });
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      if (code) {
+        res.setHeader('X-Item-Barcode', code);
+      }
+      res.setHeader('Content-Length', buffer.length);
+      return res.status(200).send(buffer);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
    * GET /api/items/:id/price-history
    * Admin only
    */

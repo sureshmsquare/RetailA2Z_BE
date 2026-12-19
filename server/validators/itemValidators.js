@@ -23,6 +23,13 @@ export const validateCreateItem = [
     .isString()
     .withMessage('Product code must be a string')
     .trim(),
+  body('barcode')
+    .optional({ nullable: true, checkFalsy: true })
+    .isString()
+    .withMessage('Barcode must be a string')
+    .trim()
+    .isLength({ max: 64 })
+    .withMessage('Barcode cannot exceed 64 characters'),
   body('name')
     .trim()
     .notEmpty()
@@ -88,6 +95,13 @@ export const validateUpdateItem = [
     .withMessage('Invalid item ID format'),
   body('productCode')
     .optional({ nullable: true }),
+  body('barcode')
+    .optional({ nullable: true, checkFalsy: true })
+    .isString()
+    .withMessage('Barcode must be a string')
+    .trim()
+    .isLength({ max: 64 })
+    .withMessage('Barcode cannot exceed 64 characters'),
   body('name')
     .optional()
     .trim()
@@ -233,5 +247,42 @@ export const validateCancelImport = [
   param('batchId')
     .custom(isValidObjectId)
     .withMessage('Invalid import batch ID'),
+];
+
+export const validateScanBarcode = [
+  param('code')
+    .trim()
+    .notEmpty()
+    .withMessage('Barcode is required')
+    .isLength({ max: 64 })
+    .withMessage('Barcode cannot exceed 64 characters'),
+];
+
+export const validateGenerateBarcode = [
+  body('itemId')
+    .optional({ values: 'falsy' })
+    .custom(isValidObjectId)
+    .withMessage('Invalid item ID format'),
+  body('confirmReplace')
+    .optional()
+    .isBoolean()
+    .withMessage('confirmReplace must be a boolean'),
+];
+
+export const validateBarcodeLabel = [
+  param('id')
+    .custom(isValidObjectId)
+    .withMessage('Invalid item ID format'),
+  query('type')
+    .optional()
+    .trim()
+    .toLowerCase()
+    .isIn(['png', 'qr', 'zpl'])
+    .withMessage('Label type must be png, qr, or zpl'),
+  query('size')
+    .optional()
+    .trim()
+    .matches(/^\d{2,3}x\d{2,3}$/i)
+    .withMessage('Label size must be in WxH mm format (e.g. 50x30)'),
 ];
 
