@@ -11,6 +11,12 @@ import { assertDraftAccess } from '../utils/draftAccess.js';
 import billingService from './billingService.js';
 import auditService from './auditService.js';
 
+function roundHalfAwayFromZero(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return NaN;
+  return num < 0 ? -Math.round(Math.abs(num)) : Math.round(num);
+}
+
 export const discountService = {
   /**
    * Submits a discount request for an open bill draft (BRD APR-01).
@@ -461,21 +467,32 @@ export const discountService = {
         let valAmountPaise = null;
         let valPercent = null;
 
-        if (approvedPercent !== undefined && approvedPercent !== null) {
-          valPercent = Number(approvedPercent);
-          if (isNaN(valPercent) || valPercent <= 0 || valPercent > 100) {
-            throw new AppError('Approved percent must be between 0.01 and 100', 400);
+        if (approvedAmountPaise !== undefined && approvedAmountPaise !== null) {
+          valAmountPaise = roundHalfAwayFromZero(Number(approvedAmountPaise));
+          if (isNaN(valAmountPaise) || valAmountPaise <= 0) {
+            throw new AppError('Approved amount must be greater than 0', 400);
           }
-          valAmountPaise = Math.round((request.eligibleValuePaise * valPercent) / 100);
-        } else if (approvedAmountPaise !== undefined && approvedAmountPaise !== null) {
-          valAmountPaise = Math.round(Number(approvedAmountPaise));
-          if (isNaN(valAmountPaise) || valAmountPaise <= 0 || valAmountPaise > request.eligibleValuePaise) {
+          if (valAmountPaise > request.eligibleValuePaise) {
             throw new AppError(
               `Approved amount cannot exceed eligible bill value of Rs ${toRupees(request.eligibleValuePaise)}`,
               400
             );
           }
-          valPercent = Math.round((valAmountPaise / request.eligibleValuePaise) * 10000) / 100;
+          valPercent =
+            roundHalfAwayFromZero((valAmountPaise * 10000) / request.eligibleValuePaise) / 100;
+        } else if (approvedPercent !== undefined && approvedPercent !== null) {
+          valPercent = Number(approvedPercent);
+          if (isNaN(valPercent) || valPercent <= 0 || valPercent > 100) {
+            throw new AppError('Approved percent must be between 0.01 and 100', 400);
+          }
+          const bps = roundHalfAwayFromZero(valPercent * 100);
+          valAmountPaise = roundHalfAwayFromZero((request.eligibleValuePaise * bps) / 10000);
+          if (valAmountPaise <= 0 || valAmountPaise > request.eligibleValuePaise) {
+            throw new AppError(
+              `Approved amount cannot exceed eligible bill value of Rs ${toRupees(request.eligibleValuePaise)}`,
+              400
+            );
+          }
         } else {
           // Use original requested amount
           valAmountPaise = request.requestedAmountPaise;
