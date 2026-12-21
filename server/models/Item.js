@@ -46,6 +46,11 @@ const taxSchema = new mongoose.Schema(
   {
     hsnCode: { type: String, trim: true, default: '' },
     taxRatePercent: { type: Number, default: 0, min: 0, max: 100 },
+    supplyType: {
+      type: String,
+      enum: ['taxable', 'nil_rated', 'exempt', 'non_gst'],
+      default: undefined,
+    },
   },
   { _id: false }
 );

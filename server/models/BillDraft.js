@@ -89,9 +89,24 @@ const draftLineSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    uqc: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    supplyType: {
+      type: String,
+      enum: ['taxable', 'nil_rated', 'exempt', 'non_gst'],
+      default: undefined,
+    },
     taxRatePercent: {
       type: Number,
-      default: 0,
+      default: undefined,
     },
     unclearReason: {
       type: String,
@@ -139,6 +154,16 @@ const walkInSchema = new mongoose.Schema(
       default: '',
     },
     mobile: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    state: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    stateCode: {
       type: String,
       trim: true,
       default: '',

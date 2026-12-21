@@ -147,6 +147,22 @@ const storeSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    gstCompliance: {
+      precedingFyTurnoverTier: {
+        type: String,
+        enum: ['up_to_5cr', 'above_5cr'],
+        default: null,
+      },
+      precedingFy: {
+        type: String,
+        trim: true,
+        default: '',
+      },
+      confirmedAt: {
+        type: Date,
+        default: null,
+      },
+    },
     isActive: {
       type: Boolean,
       default: true,

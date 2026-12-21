@@ -1,5 +1,6 @@
 import { body, param, query } from 'express-validator';
 import mongoose from 'mongoose';
+import { resolveGstStateCode } from '../utils/gstRules.js';
 
 const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(value);
 
@@ -41,6 +42,28 @@ export const validatePostDraft = [
     .trim()
     .isLength({ max: 500 })
     .withMessage('Notes cannot exceed 500 characters'),
+
+  body('placeOfSupplyCode')
+    .optional({ nullable: true, checkFalsy: true })
+    .isString()
+    .trim()
+    .custom((val) => {
+      if (!resolveGstStateCode(val)) {
+        throw new Error('Invalid placeOfSupplyCode');
+      }
+      return true;
+    }),
+
+  body('placeOfSupplyState')
+    .optional({ nullable: true, checkFalsy: true })
+    .isString()
+    .trim()
+    .custom((val) => {
+      if (!resolveGstStateCode(val)) {
+        throw new Error('Invalid placeOfSupplyState');
+      }
+      return true;
+    }),
 ];
 
 export const validateInvoiceId = [

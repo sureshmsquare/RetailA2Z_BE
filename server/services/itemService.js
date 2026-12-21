@@ -480,8 +480,9 @@ export const itemService = {
         purchasePrice: resolvedPurchaseRupees,
         purchasePricePaise: resolvedPurchasePaise,
         tax: {
-          hsnCode: tax.hsnCode || '',
+          hsnCode: String(tax.hsnCode || '').trim(),
           taxRatePercent: Number(tax.taxRatePercent) || 0,
+          ...(tax.supplyType ? { supplyType: String(tax.supplyType).trim().toLowerCase() } : {}),
         },
         status: 'draft',
         createdBy: actor,
@@ -651,12 +652,31 @@ export const itemService = {
     for (const field of allowedFields) {
       if (updateData[field] !== undefined) {
         if (field === 'tax' && typeof updateData.tax === 'object') {
+          const nextHsn =
+            updateData.tax.hsnCode !== undefined
+              ? String(updateData.tax.hsnCode || '').trim()
+              : item.tax.hsnCode;
+          const nextRate =
+            updateData.tax.taxRatePercent !== undefined
+              ? Number(updateData.tax.taxRatePercent)
+              : item.tax.taxRatePercent;
+          const nextSupplyType =
+            updateData.tax.supplyType !== undefined
+              ? updateData.tax.supplyType
+                ? String(updateData.tax.supplyType).trim().toLowerCase()
+                : undefined
+              : item.tax.supplyType;
+          if (
+            nextSupplyType &&
+            ['nil_rated', 'exempt', 'non_gst'].includes(nextSupplyType) &&
+            Number(nextRate) > 0
+          ) {
+            throw new AppError(`Supply type '${nextSupplyType}' requires 0% tax rate.`, 400);
+          }
           item.tax = {
-            hsnCode: updateData.tax.hsnCode !== undefined ? updateData.tax.hsnCode : item.tax.hsnCode,
-            taxRatePercent:
-              updateData.tax.taxRatePercent !== undefined
-                ? Number(updateData.tax.taxRatePercent)
-                : item.tax.taxRatePercent,
+            hsnCode: nextHsn,
+            taxRatePercent: nextRate,
+            ...(nextSupplyType ? { supplyType: nextSupplyType } : {}),
           };
         } else {
           item[field] = updateData[field];

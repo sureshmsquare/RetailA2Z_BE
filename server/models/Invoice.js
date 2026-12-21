@@ -67,14 +67,29 @@ const invoiceLineSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    costPriceStatus: {
+      type: String,
+      enum: ['captured', 'verified_zero', 'unknown'],
+      default: undefined,
+    },
     hsnCode: {
       type: String,
       trim: true,
       default: '',
     },
+    uqc: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    supplyType: {
+      type: String,
+      enum: ['taxable', 'nil_rated', 'exempt', 'non_gst'],
+      default: undefined,
+    },
     taxRatePercent: {
       type: Number,
-      default: 0,
+      default: undefined,
     },
     taxablePaise: {
       type: Number,
@@ -137,6 +152,16 @@ const customerSnapshotSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    state: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    stateCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
   },
   { _id: false }
 );
@@ -149,6 +174,16 @@ const walkInSnapshotSchema = new mongoose.Schema(
       default: '',
     },
     mobile: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    state: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    stateCode: {
       type: String,
       trim: true,
       default: '',
@@ -337,6 +372,45 @@ const invoiceSchema = new mongoose.Schema(
       default: 'posted',
       index: true,
     },
+    supplierGstin: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: '',
+    },
+    supplierStateCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    buyerRegistered: {
+      type: Boolean,
+      default: undefined,
+    },
+    buyerStateCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    placeOfSupplyCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    placeOfSupply: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    placeOfSupplySource: {
+      type: String,
+      enum: ['buyer_gstin', 'explicit', 'counter_store_default'],
+      default: undefined,
+    },
+    isInterState: {
+      type: Boolean,
+      default: undefined,
+    },
     createdBy: {
       type: mongoose.Schema.Types.Mixed,
       required: true,
@@ -399,14 +473,17 @@ export function formatInvoiceForResponse(doc, userRole = 'admin', storeTimezone 
       return {
         ...base,
         hsnCode: line.hsnCode || '',
+        uqc: line.uqc || '',
+        supplyType: line.supplyType || null,
         rate: toRupees(line.rateSnapshotPaise),
         amount: toRupees(line.amountPaise),
         costPricePaise:
           line.costPricePaise !== undefined && line.costPricePaise !== null
             ? line.costPricePaise
             : null,
+        costPriceStatus: line.costPriceStatus || undefined,
         costPrice: toRupees(line.costPricePaise),
-        taxRatePercent: line.taxRatePercent || 0,
+        taxRatePercent: line.taxRatePercent ?? null,
         taxable: toRupees(line.taxablePaise),
         tax: toRupees(line.taxPaise),
         cgst: toRupees(line.cgstPaise),
@@ -469,6 +546,20 @@ export function formatInvoiceForResponse(doc, userRole = 'admin', storeTimezone 
     isOverdue,
     overdueDays,
     status: raw.status,
+    ...(isAdmin
+      ? {
+          supplierGstin: raw.supplierGstin || '',
+          supplierStateCode: raw.supplierStateCode || '',
+          buyerRegistered:
+            raw.buyerRegistered !== undefined ? raw.buyerRegistered : undefined,
+          buyerStateCode: raw.buyerStateCode || '',
+          placeOfSupplyCode: raw.placeOfSupplyCode || '',
+          placeOfSupply: raw.placeOfSupply || '',
+          placeOfSupplySource: raw.placeOfSupplySource || undefined,
+          isInterState:
+            raw.isInterState !== undefined ? raw.isInterState : undefined,
+        }
+      : {}),
     createdBy: raw.createdBy,
     createdAt: raw.createdAt,
   };
