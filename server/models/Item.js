@@ -46,6 +46,11 @@ const taxSchema = new mongoose.Schema(
   {
     hsnCode: { type: String, trim: true, default: '' },
     taxRatePercent: { type: Number, default: 0, min: 0, max: 100 },
+    supplyType: {
+      type: String,
+      enum: ['taxable', 'nil_rated', 'exempt', 'non_gst'],
+      default: undefined,
+    },
   },
   { _id: false }
 );
@@ -62,6 +67,12 @@ const itemSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Product code is required'],
       trim: true,
+    },
+    barcode: {
+      type: String,
+      trim: true,
+      maxlength: [64, 'Barcode cannot exceed 64 characters'],
+      default: undefined,
     },
     codeSource: {
       type: String,
@@ -169,6 +180,15 @@ const itemSchema = new mongoose.Schema(
 
 // Compound Unique Index: productCode must be unique within a store
 itemSchema.index({ storeId: 1, productCode: 1 }, { unique: true });
+
+// Per-store sparse unique index for non-empty barcode values
+itemSchema.index(
+  { storeId: 1, barcode: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { barcode: { $type: 'string', $gt: '' } },
+  }
+);
 
 // Performance indexes for search and filtering
 itemSchema.index({ storeId: 1, name: 1 });

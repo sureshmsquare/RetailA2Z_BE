@@ -18,6 +18,7 @@ export function sendExcelBuffer(res, { buffer, filename }) {
 export function sendCsvResponse(res, { csv, filename }) {
   res.setHeader('Content-Type', CSV_MIME_TYPE);
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.status(200).send(csv);
 }
 

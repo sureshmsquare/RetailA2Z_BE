@@ -11,6 +11,7 @@ import { toRupees } from '../utils/money.js';
 import { paginateQuery } from '../utils/pagination.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { computeLineAmount, computeTotals } from '../utils/billTotals.js';
+import { GST_SUPPLY_TYPES, resolveGstUqc } from '../utils/gstRules.js';
 import { parseSmartList } from '../utils/smartListParser.js';
 import { classifySearchCandidates } from '../utils/fuzzyMatcher.js';
 import { getCreditProfile, getCustomerCredit } from './customerCreditAdapter.js';
@@ -260,6 +261,32 @@ function buildSpecText(item) {
   return [item.classSeries, item.size, item.length, item.variant].filter(Boolean).join(' ').trim();
 }
 
+function extractItemGstSnapshot(item) {
+  const rawRate = item?.tax?.taxRatePercent;
+  const taxRatePercent =
+    rawRate !== undefined &&
+    rawRate !== null &&
+    rawRate !== '' &&
+    Number.isFinite(Number(rawRate))
+      ? Number(rawRate)
+      : null;
+
+  const rawSupply = item?.tax?.supplyType
+    ? String(item.tax.supplyType).trim().toLowerCase()
+    : '';
+  let supplyType = GST_SUPPLY_TYPES.includes(rawSupply) ? rawSupply : undefined;
+  if (taxRatePercent !== null && taxRatePercent > 0 && !supplyType) {
+    supplyType = 'taxable';
+  }
+
+  return {
+    hsnCode: String(item?.tax?.hsnCode || '').trim(),
+    uqc: resolveGstUqc(item?.sellingUnit || 'PCS'),
+    supplyType,
+    taxRatePercent,
+  };
+}
+
 function buildAtlasSearchPipeline(storeObjectId, searchText) {
   return [
     {
@@ -484,6 +511,7 @@ function appendOrMergeMatchedLine(draft, item, entry) {
     );
   }
 
+  const gstSnapshot = extractItemGstSnapshot(item);
   draft.lines.push({
     lineId: new mongoose.Types.ObjectId(),
     status: 'matched',
@@ -498,7 +526,10 @@ function appendOrMergeMatchedLine(draft, item, entry) {
     quantityBase,
     rateSnapshotPaise: item.sellingPricePaise,
     amountPaise,
-    taxRatePercent: Number(item.tax?.taxRatePercent) || 0,
+    hsnCode: gstSnapshot.hsnCode,
+    uqc: gstSnapshot.uqc,
+    supplyType: gstSnapshot.supplyType,
+    taxRatePercent: gstSnapshot.taxRatePercent,
     unclearReason: null,
     inputText: entry.inputText,
     sourceKind: 'typed',
@@ -972,6 +1003,7 @@ export const billingService = {
         existingLine.rateSnapshotPaise
       );
     } else {
+      const gstSnapshot = extractItemGstSnapshot(item);
       draft.lines.push({
         lineId: new mongoose.Types.ObjectId(),
         status: 'matched',
@@ -986,7 +1018,10 @@ export const billingService = {
         quantityBase,
         rateSnapshotPaise: item.sellingPricePaise,
         amountPaise,
-        taxRatePercent: Number(item.tax?.taxRatePercent) || 0,
+        hsnCode: gstSnapshot.hsnCode,
+        uqc: gstSnapshot.uqc,
+        supplyType: gstSnapshot.supplyType,
+        taxRatePercent: gstSnapshot.taxRatePercent,
         unclearReason: null,
         inputText: '',
         sourceKind: 'search',
@@ -1065,6 +1100,7 @@ export const billingService = {
         throw new AppError('Cannot select an item without a selling price', 400);
       }
 
+      const gstSnapshot = extractItemGstSnapshot(item);
       line.itemId = item._id;
       line.productCode = item.productCode;
       line.itemName = item.name;
@@ -1072,7 +1108,10 @@ export const billingService = {
       line.unitLabel = item.sellingUnit || 'PCS';
       line.unitsPerPack = item.unitsPerPack || 1;
       line.rateSnapshotPaise = item.sellingPricePaise;
-      line.taxRatePercent = Number(item.tax?.taxRatePercent) || 0;
+      line.hsnCode = gstSnapshot.hsnCode;
+      line.uqc = gstSnapshot.uqc;
+      line.supplyType = gstSnapshot.supplyType;
+      line.taxRatePercent = gstSnapshot.taxRatePercent;
       line.status = 'matched';
       line.unclearReason = null;
       line.suggestions = [];
@@ -1328,7 +1367,11 @@ export const billingService = {
             line.rateSnapshotPaise = currentItem.sellingPricePaise;
             line.amountPaise = computeLineAmount(line.quantityBase, currentItem.sellingPricePaise);
           }
-          line.taxRatePercent = Number(currentItem.tax?.taxRatePercent) || 0;
+          const gstSnapshot = extractItemGstSnapshot(currentItem);
+          line.hsnCode = gstSnapshot.hsnCode;
+          line.uqc = gstSnapshot.uqc;
+          line.supplyType = gstSnapshot.supplyType;
+          line.taxRatePercent = gstSnapshot.taxRatePercent;
         }
       }
     }
@@ -1538,6 +1581,7 @@ export const billingService = {
         sellingPricePaise: { $ne: null },
         $or: [
           { productCode: new RegExp(escapeRegex(trimmed), 'i') },
+          { barcode: new RegExp(escapeRegex(trimmed), 'i') },
           { name: { $all: wordRegexes } },
         ],
       },
@@ -1549,11 +1593,19 @@ export const billingService = {
       .populate('categoryId', 'name')
       .lean();
 
-    // Sort exact productCode match first
+    // Sort exact productCode or barcode match first
     const cleanLower = trimmed.toLowerCase();
     items.sort((a, b) => {
-      const aExact = a.productCode.toLowerCase() === cleanLower ? 1 : 0;
-      const bExact = b.productCode.toLowerCase() === cleanLower ? 1 : 0;
+      const aExact =
+        a.productCode.toLowerCase() === cleanLower ||
+        String(a.barcode || '').toLowerCase() === cleanLower
+          ? 1
+          : 0;
+      const bExact =
+        b.productCode.toLowerCase() === cleanLower ||
+        String(b.barcode || '').toLowerCase() === cleanLower
+          ? 1
+          : 0;
       if (aExact !== bExact) return bExact - aExact;
       const aStarts = a.productCode.toLowerCase().startsWith(cleanLower) ? 1 : 0;
       const bStarts = b.productCode.toLowerCase().startsWith(cleanLower) ? 1 : 0;

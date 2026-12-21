@@ -28,6 +28,13 @@ import {
 } from '../utils/storeDate.js';
 import { exportToExcelBuffer } from '../utils/excelExport.js';
 import { assertDraftAccess } from '../utils/draftAccess.js';
+import {
+  GST_SUPPLY_TYPES,
+  formatPlaceOfSupply,
+  isValidNonEmptyGstin,
+  resolveGstStateCode,
+  resolveGstUqc,
+} from '../utils/gstRules.js';
 
 /**
  * Generates an auto-incremented, collision-free invoiceNumber (e.g. INV-000001) for the store.
@@ -406,7 +413,7 @@ export async function postDraftBill({
           storeObjectId
         )
       )
-        .select('purchasePrice purchasePricePaise tax')
+        .select('purchasePrice purchasePricePaise sellingUnit tax')
         .session(session || null)
         .lean();
       for (const it of missingItems) {
@@ -414,25 +421,110 @@ export async function postDraftBill({
       }
     }
 
-    const storeStateCode = /^\d{2}/.test(String(store?.gstin || '').trim())
-      ? String(store.gstin).trim().slice(0, 2)
-      : '';
-    const custStateCode = /^\d{2}/.test(String(customerDoc?.gstNumber || '').trim())
-      ? String(customerDoc.gstNumber).trim().slice(0, 2)
-      : '';
+    const supplierGstin = String(store?.gstin || '').trim().toUpperCase();
+    const supplierStateCode =
+      resolveGstStateCode(supplierGstin) ||
+      resolveGstStateCode(store?.address?.state);
+
+    const rawCustGstin = String(customerDoc?.gstNumber || '').trim().toUpperCase();
+    if (rawCustGstin && !isValidNonEmptyGstin(rawCustGstin)) {
+      throw new AppError('Selected customer has an invalid GSTIN for GST invoice posting.', 400);
+    }
+    const buyerRegistered = Boolean(rawCustGstin);
+
+    const explicitPosRaw =
+      paymentDetails.placeOfSupplyCode ??
+      paymentDetails.placeOfSupplyState ??
+      txDraft.placeOfSupplyCode ??
+      txDraft.placeOfSupplyState;
+    const explicitPosCode = explicitPosRaw ? resolveGstStateCode(explicitPosRaw) : '';
+    if (explicitPosRaw && !explicitPosCode) {
+      throw new AppError('Invalid place of supply state or code.', 400);
+    }
+
+    let buyerStateCode = '';
+    let placeOfSupplyCode = '';
+    let placeOfSupplySource;
+    if (buyerRegistered) {
+      buyerStateCode = rawCustGstin.slice(0, 2);
+      placeOfSupplyCode = explicitPosCode || buyerStateCode;
+      placeOfSupplySource = explicitPosCode ? 'explicit' : 'buyer_gstin';
+    } else if (explicitPosCode) {
+      buyerStateCode = explicitPosCode;
+      placeOfSupplyCode = explicitPosCode;
+      placeOfSupplySource = 'explicit';
+    } else {
+      const fallbackUnregStateCode =
+        resolveGstStateCode(customerDoc?.stateCode || customerDoc?.state) ||
+        resolveGstStateCode(txDraft.walkIn?.stateCode || txDraft.walkIn?.state);
+      if (fallbackUnregStateCode) {
+        buyerStateCode = fallbackUnregStateCode;
+        placeOfSupplyCode = fallbackUnregStateCode;
+        placeOfSupplySource = 'explicit';
+      } else if (supplierStateCode) {
+        placeOfSupplyCode = supplierStateCode;
+        placeOfSupplySource = 'counter_store_default';
+      }
+    }
+
+    const placeOfSupply = formatPlaceOfSupply(placeOfSupplyCode);
     const isInterState = Boolean(
-      storeStateCode && custStateCode && storeStateCode !== custStateCode
+      supplierStateCode && placeOfSupplyCode && supplierStateCode !== placeOfSupplyCode
     );
 
-    // Enrich matched lines with tax rate, HSN, and purchase cost snapshot
+    const supplyTypeOverrides =
+      paymentDetails.lineSupplyTypes && typeof paymentDetails.lineSupplyTypes === 'object'
+        ? paymentDetails.lineSupplyTypes
+        : {};
+
+    // Enrich matched lines with immutable rate, supply type, HSN, UQC, and purchase cost snapshots
     const enrichedMatchedLines = matchedLines.map((line) => {
       const item = line.itemId ? itemsMap.get(String(line.itemId)) : null;
-      const taxRate =
-        line.taxRatePercent !== undefined &&
-          line.taxRatePercent !== null &&
-          Number(line.taxRatePercent) > 0
-          ? Number(line.taxRatePercent)
-          : Number(item?.tax?.taxRatePercent ?? line.taxRatePercent ?? 0) || 0;
+
+      const lineRateRaw = line.taxRatePercent;
+      const itemRateRaw = item?.tax?.taxRatePercent;
+      let taxRate = null;
+      if (
+        lineRateRaw !== undefined &&
+        lineRateRaw !== null &&
+        lineRateRaw !== '' &&
+        Number.isFinite(Number(lineRateRaw))
+      ) {
+        taxRate = Number(lineRateRaw);
+      } else if (
+        itemRateRaw !== undefined &&
+        itemRateRaw !== null &&
+        itemRateRaw !== '' &&
+        Number.isFinite(Number(itemRateRaw))
+      ) {
+        taxRate = Number(itemRateRaw);
+      }
+
+      if (taxRate === null || taxRate < 0 || taxRate > 100) {
+        taxRate = null;
+      }
+
+      const lineIdKey = line.lineId ? String(line.lineId) : '';
+      const rawSupply =
+        (lineIdKey && supplyTypeOverrides[lineIdKey]) ??
+        line.supplyType ??
+        item?.tax?.supplyType ??
+        '';
+      const cleanSupply = rawSupply ? String(rawSupply).trim().toLowerCase() : '';
+      if (cleanSupply && !GST_SUPPLY_TYPES.includes(cleanSupply)) {
+        throw new AppError(`Invalid GST supply type '${rawSupply}'.`, 400);
+      }
+      if (cleanSupply && ['nil_rated', 'exempt', 'non_gst'].includes(cleanSupply) && taxRate > 0) {
+        throw new AppError(
+          `Supply type '${cleanSupply}' cannot have non-zero GST rate (${taxRate}%).`,
+          400
+        );
+      }
+
+      const resolvedSupplyType =
+        taxRate !== null && taxRate > 0
+          ? 'taxable'
+          : cleanSupply || undefined;
 
       const rawPurchasePaise =
         item?.purchasePricePaise != null && Number.isFinite(Number(item.purchasePricePaise))
@@ -442,20 +534,33 @@ export async function postDraftBill({
         item?.purchasePrice != null && Number.isFinite(Number(item.purchasePrice))
           ? Math.round(Number(item.purchasePrice) * 100)
           : null;
-      // Preserve null when cost is unset or 0 so subsequent Item Master cost updates can backstop COGS in reports
-      const costPricePaise =
-        rawPurchasePaise !== null && rawPurchasePaise > 0
-          ? rawPurchasePaise
-          : rawPurchaseRupees !== null && rawPurchaseRupees > 0
-            ? rawPurchaseRupees
-            : null;
+      // Record immutable valid positive costs as 'captured', explicitly proven zero costs as 'verified_zero',
+      // and unset/ambiguous zero costs as null + 'unknown' so historical reports never substitute later Item prices.
+      let costPricePaise = null;
+      let costPriceStatus = 'unknown';
+      if (rawPurchasePaise !== null && rawPurchasePaise > 0) {
+        costPricePaise = rawPurchasePaise;
+        costPriceStatus = 'captured';
+      } else if (rawPurchaseRupees !== null && rawPurchaseRupees > 0) {
+        costPricePaise = rawPurchaseRupees;
+        costPriceStatus = 'captured';
+      } else if (line.costPriceStatus === 'verified_zero' && (rawPurchasePaise === 0 || rawPurchaseRupees === 0)) {
+        costPricePaise = 0;
+        costPriceStatus = 'verified_zero';
+      }
+
+      const hsnCode = String(line.hsnCode || item?.tax?.hsnCode || '').trim();
+      const uqc = resolveGstUqc(line.uqc || line.unitLabel || item?.sellingUnit || 'PCS');
 
       return {
         line,
         item,
         taxRate,
+        supplyType: resolvedSupplyType,
         costPricePaise,
-        hsnCode: String(item?.tax?.hsnCode || '').trim(),
+        costPriceStatus,
+        hsnCode,
+        uqc,
       };
     });
 
@@ -476,14 +581,14 @@ export async function postDraftBill({
 
     // Build line item snapshots (with exact post-discount tax split and frozen costPricePaise)
     const invoiceLines = enrichedMatchedLines.map((entry, idx) => {
-      const { line, taxRate, costPricePaise, hsnCode } = entry;
+      const { line, taxRate, supplyType, costPricePaise, costPriceStatus, hsnCode, uqc } = entry;
       const amountPaise = Math.max(0, Math.round(Number(line.amountPaise) || 0));
       const netPaise = lineNetList[idx] ?? amountPaise;
 
       let taxablePaise = netPaise;
       let taxPaise = 0;
 
-      if (taxRate > 0) {
+      if (taxRate !== null && taxRate > 0) {
         taxablePaise = Math.round((netPaise * 100) / (100 + taxRate));
         taxPaise = netPaise - taxablePaise;
       }
@@ -504,8 +609,11 @@ export async function postDraftBill({
         rateSnapshotPaise: Math.round(Number(line.rateSnapshotPaise) || 0),
         amountPaise,
         costPricePaise,
+        costPriceStatus,
         hsnCode,
-        taxRatePercent: taxRate,
+        uqc,
+        ...(supplyType ? { supplyType } : {}),
+        ...(taxRate !== null ? { taxRatePercent: taxRate } : {}),
         taxablePaise,
         taxPaise,
         cgstPaise: taxSplit.cgstPaise,
@@ -575,12 +683,16 @@ export async function postDraftBill({
         mobile: customerDoc.mobile,
         locality: customerDoc.locality || '',
         businessName: customerDoc.businessName || '',
-        gstNumber: customerDoc.gstNumber || '',
+        gstNumber: rawCustGstin,
+        state: customerDoc.state || '',
+        stateCode: customerDoc.stateCode || buyerStateCode || '',
       };
     } else {
       walkInSnapshot = {
         name: draft.walkIn?.name || 'Walk-in Customer',
         mobile: draft.walkIn?.mobile || '',
+        state: draft.walkIn?.state || '',
+        stateCode: draft.walkIn?.stateCode || placeOfSupplyCode || '',
       };
     }
 
@@ -611,6 +723,14 @@ export async function postDraftBill({
       payment: paymentSnapshot,
       dueDate,
       status: 'posted',
+      supplierGstin,
+      supplierStateCode,
+      buyerRegistered,
+      buyerStateCode,
+      placeOfSupplyCode,
+      placeOfSupply,
+      ...(placeOfSupplySource ? { placeOfSupplySource } : {}),
+      isInterState,
       createdBy: {
         id: actor._id || actor.id,
         name: actor.name || 'Staff',

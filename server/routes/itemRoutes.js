@@ -11,6 +11,9 @@ import {
   validateSetStatus,
   validateApproveImport,
   validateCancelImport,
+  validateScanBarcode,
+  validateGenerateBarcode,
+  validateBarcodeLabel,
 } from '../validators/itemValidators.js';
 
 const router = Router();
@@ -18,9 +21,11 @@ const router = Router();
 // All item endpoints require authenticated user and verified store context
 router.use(authenticate, requireStoreAccess);
 
-// 1. Active Item Search (Admin + Salesman) & Preview Next Code (Admin only) - defined BEFORE /:id
+// 1. Active Item Search, Barcode Scan (Admin + Salesman) & Preview/Generate Codes (Admin only) - defined BEFORE /:id
 router.get('/search', authorize('admin', 'salesman'), itemController.searchItems);
+router.get('/scan/:code', authorize('admin', 'salesman'), validateScanBarcode, validate, itemController.scanItem);
 router.get('/next-code', authorize('admin'), itemController.getNextProductCode);
+router.post('/generate-barcode', authorize('admin'), validateGenerateBarcode, validate, itemController.generateBarcode);
 
 // 2. Staged Import Endpoints (Admin only) - defined BEFORE /:id
 router.get(
@@ -70,6 +75,7 @@ router.patch('/:id/price', authorize('admin'), validateSetPrice, validate, itemC
 router.patch('/:id/status', authorize('admin'), validateSetStatus, validate, itemController.setStatus);
 router.get('/:id/price-history', authorize('admin'), itemController.getPriceHistory);
 router.get('/:id/stock-movements', authorize('admin'), itemController.getStockMovements);
+router.get('/:id/barcode-label', authorize('admin'), validateBarcodeLabel, validate, itemController.downloadBarcodeLabel);
 
 export default router;
 

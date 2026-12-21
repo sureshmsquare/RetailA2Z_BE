@@ -1,5 +1,6 @@
 import { body, param, query } from 'express-validator';
 import mongoose from 'mongoose';
+import { GST_SUPPLY_TYPES } from '../utils/gstRules.js';
 
 const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(value);
 
@@ -23,6 +24,13 @@ export const validateCreateItem = [
     .isString()
     .withMessage('Product code must be a string')
     .trim(),
+  body('barcode')
+    .optional({ nullable: true, checkFalsy: true })
+    .isString()
+    .withMessage('Barcode must be a string')
+    .trim()
+    .isLength({ max: 64 })
+    .withMessage('Barcode cannot exceed 64 characters'),
   body('name')
     .trim()
     .notEmpty()
@@ -59,11 +67,32 @@ export const validateCreateItem = [
     .optional({ nullable: true, checkFalsy: true })
     .isInt({ min: 0 })
     .withMessage('Purchase price in paise must be a non-negative integer'),
+  body('tax.hsnCode')
+    .optional({ nullable: true })
+    .isString()
+    .withMessage('HSN/SAC code must be a string')
+    .trim(),
   body('tax.taxRatePercent')
     .optional()
     .isFloat({ min: 0, max: 100 })
     .withMessage('Tax rate percent must be between 0 and 100'),
+  body('tax.supplyType')
+    .optional({ nullable: true, checkFalsy: true })
+    .trim()
+    .toLowerCase()
+    .isIn(GST_SUPPLY_TYPES)
+    .withMessage(`Supply type must be one of: ${GST_SUPPLY_TYPES.join(', ')}`),
   body().custom((val, { req }) => {
+    const supplyType = req.body?.tax?.supplyType
+      ? String(req.body.tax.supplyType).trim().toLowerCase()
+      : '';
+    const taxRate =
+      req.body?.tax?.taxRatePercent !== undefined && req.body?.tax?.taxRatePercent !== ''
+        ? Number(req.body.tax.taxRatePercent)
+        : 0;
+    if (supplyType && ['nil_rated', 'exempt', 'non_gst'].includes(supplyType) && taxRate > 0) {
+      throw new Error(`Supply type '${supplyType}' requires 0% tax rate.`);
+    }
     const effectiveMrpPaise = resolveBodyMoneyPaise(req.body, 'mrpPaise', 'mrp');
     const effectiveSellingPaise = resolveBodyMoneyPaise(
       req.body,
@@ -88,6 +117,13 @@ export const validateUpdateItem = [
     .withMessage('Invalid item ID format'),
   body('productCode')
     .optional({ nullable: true }),
+  body('barcode')
+    .optional({ nullable: true, checkFalsy: true })
+    .isString()
+    .withMessage('Barcode must be a string')
+    .trim()
+    .isLength({ max: 64 })
+    .withMessage('Barcode cannot exceed 64 characters'),
   body('name')
     .optional()
     .trim()
@@ -109,6 +145,21 @@ export const validateUpdateItem = [
     .optional({ nullable: true, checkFalsy: true })
     .isInt({ min: 0 })
     .withMessage('Purchase price in paise must be a non-negative integer'),
+  body('tax.hsnCode')
+    .optional({ nullable: true })
+    .isString()
+    .withMessage('HSN/SAC code must be a string')
+    .trim(),
+  body('tax.taxRatePercent')
+    .optional()
+    .isFloat({ min: 0, max: 100 })
+    .withMessage('Tax rate percent must be between 0 and 100'),
+  body('tax.supplyType')
+    .optional({ nullable: true, checkFalsy: true })
+    .trim()
+    .toLowerCase()
+    .isIn(GST_SUPPLY_TYPES)
+    .withMessage(`Supply type must be one of: ${GST_SUPPLY_TYPES.join(', ')}`),
   body('sellingPrice')
     .custom((val) => {
       if (val !== undefined) {
@@ -233,5 +284,42 @@ export const validateCancelImport = [
   param('batchId')
     .custom(isValidObjectId)
     .withMessage('Invalid import batch ID'),
+];
+
+export const validateScanBarcode = [
+  param('code')
+    .trim()
+    .notEmpty()
+    .withMessage('Barcode is required')
+    .isLength({ max: 64 })
+    .withMessage('Barcode cannot exceed 64 characters'),
+];
+
+export const validateGenerateBarcode = [
+  body('itemId')
+    .optional({ values: 'falsy' })
+    .custom(isValidObjectId)
+    .withMessage('Invalid item ID format'),
+  body('confirmReplace')
+    .optional()
+    .isBoolean()
+    .withMessage('confirmReplace must be a boolean'),
+];
+
+export const validateBarcodeLabel = [
+  param('id')
+    .custom(isValidObjectId)
+    .withMessage('Invalid item ID format'),
+  query('type')
+    .optional()
+    .trim()
+    .toLowerCase()
+    .isIn(['png', 'qr', 'zpl'])
+    .withMessage('Label type must be png, qr, or zpl'),
+  query('size')
+    .optional()
+    .trim()
+    .matches(/^\d{2,3}x\d{2,3}$/i)
+    .withMessage('Label size must be in WxH mm format (e.g. 50x30)'),
 ];
 

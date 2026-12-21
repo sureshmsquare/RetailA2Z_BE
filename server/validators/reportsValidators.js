@@ -33,6 +33,17 @@ export const validateReportsSummaryQuery = [
     .withMessage('limit must be an integer between 1 and 50'),
 ];
 
+export const validateTaxStatusQuery = [
+  query('month')
+    .optional({ values: 'falsy' })
+    .custom((val) => {
+      if (!MONTH_RE.test(String(val))) {
+        throw new Error('month must be in YYYY-MM format');
+      }
+      return true;
+    }),
+];
+
 export const validateTaxExportQuery = [
   query('type')
     .notEmpty()
@@ -44,6 +55,12 @@ export const validateTaxExportQuery = [
       }
       return true;
     }),
+  query('section')
+    .optional({ values: 'falsy' })
+    .trim()
+    .toUpperCase()
+    .isIn(['B2B', 'B2C'])
+    .withMessage('section must be B2B or B2C'),
   query('month')
     .optional({ values: 'falsy' })
     .custom((val) => {

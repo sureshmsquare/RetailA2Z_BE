@@ -14,9 +14,20 @@ import auditService from './auditService.js';
 import stockService from './stockService.js';
 import { getStoreToday } from '../utils/storeDate.js';
 import { exportToExcelBuffer } from '../utils/excelExport.js';
+import { generateCandidateEan13, generateBarcodeLabelBuffer } from '../utils/barcode.js';
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeBarcodeValue(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 64) {
+    throw new AppError('Barcode cannot exceed 64 characters', 400);
+  }
+  return trimmed;
 }
 
 function buildItemListQuery(storeId, filters = {}) {
@@ -25,7 +36,7 @@ function buildItemListQuery(storeId, filters = {}) {
   if (filters.search && filters.search.trim()) {
     const term = escapeRegex(filters.search.trim());
     const regex = new RegExp(term, 'i');
-    query.$or = [{ productCode: regex }, { name: regex }];
+    query.$or = [{ productCode: regex }, { barcode: regex }, { name: regex }];
   }
 
   const rawBrandId = filters.brandId || filters.brand;
@@ -335,6 +346,7 @@ export const itemService = {
   async createItem({ storeId, actor, itemData, session = null }) {
     const {
       productCode,
+      barcode,
       name,
       brandId = null,
       categoryId = null,
@@ -370,6 +382,16 @@ export const itemService = {
       ).session(session || null);
       if (existing) {
         throw new AppError('An item with this product code already exists in this store', 409);
+      }
+    }
+
+    const normalizedBarcode = normalizeBarcodeValue(barcode);
+    if (normalizedBarcode) {
+      const existingBarcode = await Item.findOne(
+        scopeToStore({ barcode: normalizedBarcode }, storeId)
+      ).session(session || null);
+      if (existingBarcode) {
+        throw new AppError('An item with this barcode already exists in this store', 409);
       }
     }
 
@@ -436,6 +458,7 @@ export const itemService = {
       new Item({
         storeId,
         productCode: code,
+        barcode: normalizedBarcode,
         codeSource,
         name: name.trim(),
         brandId: resolvedBrand ? resolvedBrand._id : null,
@@ -457,8 +480,9 @@ export const itemService = {
         purchasePrice: resolvedPurchaseRupees,
         purchasePricePaise: resolvedPurchasePaise,
         tax: {
-          hsnCode: tax.hsnCode || '',
+          hsnCode: String(tax.hsnCode || '').trim(),
           taxRatePercent: Number(tax.taxRatePercent) || 0,
+          ...(tax.supplyType ? { supplyType: String(tax.supplyType).trim().toLowerCase() } : {}),
         },
         status: 'draft',
         createdBy: actor,
@@ -473,6 +497,9 @@ export const itemService = {
         await item.save({ session: session || undefined });
       } catch (err) {
         if (err && err.code === 11000) {
+          if (err.keyPattern?.barcode) {
+            throw new AppError('An item with this barcode already exists in this store', 409);
+          }
           throw new AppError('An item with this product code already exists in this store', 409);
         }
         throw err;
@@ -488,6 +515,9 @@ export const itemService = {
           saved = true;
           break;
         } catch (err) {
+          if (err && err.code === 11000 && err.keyPattern?.barcode) {
+            throw new AppError('An item with this barcode already exists in this store', 409);
+          }
           const isDuplicateProductCode =
             err &&
             err.code === 11000 &&
@@ -622,12 +652,31 @@ export const itemService = {
     for (const field of allowedFields) {
       if (updateData[field] !== undefined) {
         if (field === 'tax' && typeof updateData.tax === 'object') {
+          const nextHsn =
+            updateData.tax.hsnCode !== undefined
+              ? String(updateData.tax.hsnCode || '').trim()
+              : item.tax.hsnCode;
+          const nextRate =
+            updateData.tax.taxRatePercent !== undefined
+              ? Number(updateData.tax.taxRatePercent)
+              : item.tax.taxRatePercent;
+          const nextSupplyType =
+            updateData.tax.supplyType !== undefined
+              ? updateData.tax.supplyType
+                ? String(updateData.tax.supplyType).trim().toLowerCase()
+                : undefined
+              : item.tax.supplyType;
+          if (
+            nextSupplyType &&
+            ['nil_rated', 'exempt', 'non_gst'].includes(nextSupplyType) &&
+            Number(nextRate) > 0
+          ) {
+            throw new AppError(`Supply type '${nextSupplyType}' requires 0% tax rate.`, 400);
+          }
           item.tax = {
-            hsnCode: updateData.tax.hsnCode !== undefined ? updateData.tax.hsnCode : item.tax.hsnCode,
-            taxRatePercent:
-              updateData.tax.taxRatePercent !== undefined
-                ? Number(updateData.tax.taxRatePercent)
-                : item.tax.taxRatePercent,
+            hsnCode: nextHsn,
+            taxRatePercent: nextRate,
+            ...(nextSupplyType ? { supplyType: nextSupplyType } : {}),
           };
         } else {
           item[field] = updateData[field];
@@ -674,8 +723,30 @@ export const itemService = {
       );
     }
 
+    if (updateData.barcode !== undefined) {
+      const normalizedBarcode = normalizeBarcodeValue(updateData.barcode);
+      if (normalizedBarcode) {
+        const existingBarcode = await Item.findOne(
+          scopeToStore({ barcode: normalizedBarcode, _id: { $ne: item._id } }, storeId)
+        ).session(session || null);
+        if (existingBarcode) {
+          throw new AppError('An item with this barcode already exists in this store', 409);
+        }
+        item.barcode = normalizedBarcode;
+      } else {
+        item.barcode = undefined;
+      }
+    }
+
     item.updatedBy = actor;
-    await item.save({ session: session || undefined });
+    try {
+      await item.save({ session: session || undefined });
+    } catch (err) {
+      if (err && err.code === 11000 && err.keyPattern?.barcode) {
+        throw new AppError('An item with this barcode already exists in this store', 409);
+      }
+      throw err;
+    }
 
     // Audit log
     await auditService.log({
@@ -909,9 +980,9 @@ export const itemService = {
     const query = { status: 'active' };
 
     if (search && search.trim()) {
-      const term = search.trim();
+      const term = escapeRegex(search.trim());
       const regex = new RegExp(term, 'i');
-      query.$or = [{ productCode: regex }, { name: regex }];
+      query.$or = [{ productCode: regex }, { barcode: regex }, { name: regex }];
     }
 
     const rawCatId = categoryId || pagination.categoryId;
@@ -976,6 +1047,158 @@ export const itemService = {
       obj.newValue = toRupees(obj.newValuePaise);
       return obj;
     });
+  },
+
+  /**
+   * Scans an active item in the store by exact barcode match, falling back to exact productCode match.
+   * Returns formatted item with current stockBalance.
+   */
+  async scanItemByCode({ storeId, code, session = null }) {
+    const cleanCode = String(code || '').trim();
+    if (!cleanCode) {
+      throw new AppError('Barcode or product code is required', 400);
+    }
+
+    // 1. Exact barcode match on active item
+    let item = await Item.findOne(
+      scopeToStore({ barcode: cleanCode, status: 'active' }, storeId)
+    )
+      .populate('categoryId', 'name')
+      .populate('brandId', 'name')
+      .session(session || null);
+
+    // 2. Fallback to exact productCode match on active item
+    if (!item) {
+      item = await Item.findOne(
+        scopeToStore({ productCode: cleanCode, status: 'active' }, storeId)
+      )
+        .populate('categoryId', 'name')
+        .populate('brandId', 'name')
+        .session(session || null);
+    }
+
+    if (!item) {
+      throw new AppError(`No active item found for code "${cleanCode}"`, 404);
+    }
+
+    const balance = await stockService.getStockBalance(storeId, item._id, session);
+    return formatItemForResponse(item, balance);
+  },
+
+  /**
+   * Generates a unique internal EAN-13 barcode (prefix "20" + 10 random digits + check digit) for the store.
+   */
+  async generateInternalBarcode({ storeId, session = null }) {
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = generateCandidateEan13();
+      const exists = await Item.exists(
+        scopeToStore({ $or: [{ barcode: candidate }, { productCode: candidate }] }, storeId)
+      ).session(session || null);
+      if (!exists) {
+        return candidate;
+      }
+    }
+
+    throw new AppError('Unable to generate a unique barcode after maximum retries', 500);
+  },
+
+  /**
+   * Generates a unique internal EAN-13 barcode and saves it directly to Item.barcode in DB.
+   * Refuses to overwrite an existing barcode unless confirmReplace is explicitly true.
+   */
+  async assignGeneratedBarcode({
+    storeId,
+    itemId = null,
+    itemDoc = null,
+    confirmReplace = false,
+    actor = null,
+    reason = 'Internal EAN-13 barcode generated',
+    session = null,
+  }) {
+    const item =
+      itemDoc ||
+      (await Item.findOne(scopeToStore({ _id: itemId }, storeId)).session(session || null));
+
+    if (!item) {
+      throw new AppError('Item not found in this store', 404);
+    }
+
+    const previousBarcode = normalizeBarcodeValue(item.barcode);
+    if (previousBarcode && !confirmReplace) {
+      throw new AppError('Existing barcode cannot be replaced without confirmation', 409);
+    }
+
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = await this.generateInternalBarcode({ storeId, session });
+      item.barcode = candidate;
+      if (actor) {
+        item.updatedBy = actor;
+      }
+
+      try {
+        await item.save({ session: session || undefined });
+      } catch (err) {
+        if (err && err.code === 11000 && err.keyPattern?.barcode) {
+          continue;
+        }
+        throw err;
+      }
+
+      if (actor) {
+        await auditService.log({
+          actor,
+          storeId,
+          action: 'ITEM_UPDATE',
+          entity: 'Item',
+          entityId: item._id,
+          before: { barcode: previousBarcode || null },
+          after: { barcode: candidate },
+          reason,
+        });
+      }
+
+      return {
+        barcode: candidate,
+        item: formatItemForResponse(item),
+      };
+    }
+
+    throw new AppError('Unable to generate and save a unique barcode after maximum retries', 500);
+  },
+
+  /**
+   * Generates a printable barcode label buffer (png | qr | zpl) using Item.barcode.
+   * If Item.barcode is empty, auto-generates and saves an EAN-13 barcode first.
+   */
+  async generateBarcodeLabel({
+    storeId,
+    itemId,
+    actor = null,
+    type = 'png',
+    size = '50x30',
+    session = null,
+  }) {
+    const item = await Item.findOne(scopeToStore({ _id: itemId }, storeId)).session(session || null);
+
+    if (!item) {
+      throw new AppError('Item not found in this store', 404);
+    }
+
+    const existingBarcode = normalizeBarcodeValue(item.barcode);
+    if (!existingBarcode) {
+      await this.assignGeneratedBarcode({
+        storeId,
+        itemDoc: item,
+        actor,
+        reason: 'Auto-generated EAN-13 barcode on label download',
+        session,
+      });
+    } else {
+      item.barcode = existingBarcode;
+    }
+
+    const plainItem = item.toObject ? item.toObject() : { ...item };
+    return generateBarcodeLabelBuffer({ item: plainItem, type, size });
   },
 
   /**
